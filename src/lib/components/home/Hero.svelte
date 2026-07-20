@@ -22,6 +22,7 @@
   import { HOME_SEARCH_INPUT_ID } from "$lib/constants/home";
   import PawPrint from "@lucide/svelte/icons/paw-print";
   import CornerDownLeft from "@lucide/svelte/icons/corner-down-left";
+  import { createSearchReporter } from "$lib/client/search-analytics";
 
   // The hero search is the homepage's single search surface: type and matching
   // guides appear in a panel directly under the input (no modal). ⌘K focuses
@@ -29,6 +30,7 @@
   // printable keypress focuses it too, so a visitor can just start typing.
 
   interface HeroResult {
+    docoId: string;
     title: string;
     href: string;
     kindPath: string;
@@ -45,6 +47,7 @@
   let inputEl = $state<HTMLInputElement | null>(null);
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | null = null;
+  const reporter = createSearchReporter("hero");
 
   const trimmed = $derived(query.trim());
   const panelOpen = $derived(focused && trimmed.length > 0);
@@ -56,6 +59,7 @@
     const q = raw.trim();
     controller?.abort();
     if (q.length === 0) {
+      reporter.onCleared();
       results = [];
       loading = false;
       return;
@@ -68,6 +72,10 @@
       if (res.ok) {
         const data = (await res.json()) as { results: HeroResult[] };
         results = data.results;
+        reporter.onResults(
+          q,
+          data.results.map((result) => result.docoId),
+        );
         highlighted = -1;
       }
     } catch {
@@ -85,6 +93,7 @@
   });
 
   function navigateTo(href: string): void {
+    reporter.onCommit();
     void goto(localizeHref(href));
   }
 
@@ -108,7 +117,9 @@
       // A plain Enter (nothing picked) opens the full results page; a picked
       // result (via arrow/tab) navigates straight to that guide.
       if (highlighted >= 0 && highlighted < results.length) {
-        navigateTo(results[highlighted].href);
+        const result = results[highlighted];
+        reporter.onClick(result.docoId, highlighted);
+        navigateTo(result.href);
       } else {
         navigateTo(seeAllHref);
       }
@@ -140,6 +151,7 @@
     return () => {
       commandPalette.focusOverride = null;
       document.removeEventListener("keydown", onGlobalKeydown);
+      reporter.destroy();
     };
   });
 
@@ -308,6 +320,9 @@
                 aria-selected={highlighted === i}
                 onmouseenter={() => {
                   highlighted = i;
+                }}
+                onclick={() => {
+                  reporter.onClick(result.docoId, i);
                 }}
                 class="flex items-center gap-3 px-4 py-2 transition-colors {highlighted === i
                   ? 'bg-foreground/10'

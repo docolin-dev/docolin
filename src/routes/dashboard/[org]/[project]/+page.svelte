@@ -13,10 +13,12 @@
   import ChevronUp from "@lucide/svelte/icons/chevron-up";
   import Copy from "@lucide/svelte/icons/copy";
   import Check from "@lucide/svelte/icons/check";
+  import ChartNoAxesCombined from "@lucide/svelte/icons/chart-no-axes-combined";
   import { Button } from "$lib/components/ui/button/index.js";
   import { buildPerFilePrompt, buildAllErrorsPrompt, type PromptIssue } from "$lib/sync/ai-prompt";
   import { pathFromSourcePath } from "$lib/doco-urls";
   import { forgeEditUrl } from "$lib/git/edit-url";
+  import { writeClipboard } from "$lib/client/clipboard";
 
   // URL-derived identity for the immediate-render header.
   const orgSlug = $derived(page.params.org ?? "");
@@ -207,7 +209,7 @@
     issues: PromptIssue[] | undefined,
   ): Promise<void> {
     const text = buildPerFilePrompt({ filePath, errorCode, issues }, getLocale());
-    await navigator.clipboard.writeText(text);
+    await writeClipboard(text);
     copiedPath = filePath;
     setTimeout(() => {
       if (copiedPath === filePath) copiedPath = null;
@@ -224,7 +226,7 @@
       })),
       getLocale(),
     );
-    await navigator.clipboard.writeText(text);
+    await writeClipboard(text);
     copiedAll = true;
     setTimeout(() => {
       copiedAll = false;
@@ -507,6 +509,29 @@
       {/if}
     </section>
   {/if}
+
+  <section class="mb-12">
+    <h2 class="text-muted-foreground mb-3 font-mono text-xs tracking-[0.18em] uppercase">
+      {m.dashboard_project_insights_heading()}
+    </h2>
+    {#if project !== null}
+      <a
+        href={localizeHref(`/stats/${orgSlug}/${projectSlug}`)}
+        class="border-foreground/15 hover:bg-muted/40 focus-visible:ring-ring flex min-h-24 items-center gap-4 border px-5 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6"
+      >
+        <ChartNoAxesCombined class="text-muted-foreground size-5 shrink-0" />
+        <span class="min-w-0 flex-1">
+          <span class="text-foreground block text-sm font-medium">
+            {m.dashboard_project_insights_view_public()}
+          </span>
+          <span class="text-muted-foreground mt-1 block text-sm">
+            {m.stats_project_description()}
+          </span>
+        </span>
+        <ExternalLink class="text-muted-foreground size-4 shrink-0" />
+      </a>
+    {/if}
+  </section>
 
   <!-- Docos heading always renders so the section anchor doesn't shift when
        payload lands. Below it: real list when there are docos, empty state

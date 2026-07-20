@@ -33,6 +33,7 @@ interface AlternateDto {
 }
 
 interface SearchResultDto {
+  docoId: string;
   title: string;
   description: string | null;
   snippet: string | null;
@@ -103,6 +104,7 @@ function buildDto(
   }));
 
   return {
+    docoId: candidate.docoId,
     title: candidate.title,
     description: candidate.description,
     snippet: candidate.snippet === null ? null : sanitizeSnippet(candidate.snippet),

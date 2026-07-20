@@ -6,6 +6,8 @@
 // (tab switch, accordion open, scroll) gives it real dimensions. Same pattern as
 // mermaid.ts. The source <table> stays in the DOM (sr-only) as the data source.
 import { mount, unmount, type Component } from "svelte";
+import { recordDocoAnalytics } from "$lib/client/analytics";
+import { writeClipboard } from "$lib/client/clipboard";
 import { buildChartModel, tableToMarkdown } from "./render/chart-data.ts";
 
 let observer: IntersectionObserver | null = null;
@@ -88,8 +90,9 @@ function onCopyClick(event: MouseEvent): void {
   if (!(figure instanceof HTMLElement) || table === null) return;
   const { headers, rows } = readTable(table);
   if (headers.length === 0) return;
-  void navigator.clipboard.writeText(tableToMarkdown(headers, rows)).then(
+  void writeClipboard(tableToMarkdown(headers, rows)).then(
     () => {
+      recordDocoAnalytics({ event: "chart_copy" });
       figure.setAttribute("data-copied", "");
       window.setTimeout(() => {
         figure.removeAttribute("data-copied");

@@ -13,9 +13,13 @@ compatibility_date = "2026-05-17"
 # so the Worker needs Node compatibility to run them at the edge.
 compatibility_flags = ["nodejs_compat"]
 
-# Production custom domain, declared here so `wrangler deploy` keeps it attached;
-# it is authoritative for routes and would otherwise drop a dashboard-added one.
-routes = [{ pattern = "docolin.com", custom_domain = true }]
+# Custom domains, declared here so `wrangler deploy` keeps them attached; this file is
+# authoritative for routes and would otherwise drop a dashboard-added one. ssr.docolin.com is the
+# hostname the edge Worker fetches through, so it must stay on this Worker.
+routes = [
+  { pattern = "docolin.com", custom_domain = true },
+  { pattern = "ssr.docolin.com", custom_domain = true },
+]
 
 # Non-secret runtime config. These live here (not as dashboard vars) because
 # `wrangler deploy` treats this file as authoritative for plain vars and would
@@ -26,6 +30,8 @@ routes = [{ pattern = "docolin.com", custom_domain = true }]
 WORKOS_CLIENT_ID = "client_01KRJQZ8DPMA346EB8XBB5Q6Y5"
 WORKOS_REDIRECT_URI = "https://docolin.com/callback"
 R2_PUBLIC_BASE = "https://media.docolin.com"
+CLOUDFLARE_ACCOUNT_ID = "402a4160df030b5504141452546d2015"
+CLOUDFLARE_CACHE_ORIGIN = "https://ssr.docolin.com"
 
 # SvelteKit's client build (static assets + prerendered pages). The Worker
 # serves these directly; ASSETS is the binding adapter-cloudflare expects.
@@ -47,6 +53,12 @@ preview_bucket_name = "docolin-media-dev"
 # Surfaces as event.platform.env.AI in SvelteKit server code.
 [ai]
 binding = "AI"
+
+[[analytics_engine_datasets]]
+binding = "ANALYTICS_EVENTS"
+dataset = "docolin_events"
+# Rollup reads this dataset through the account SQL API. Provision its token as
+# a Worker secret: bunx wrangler secret put CLOUDFLARE_ANALYTICS_TOKEN
 
 # Sync queue producer. enqueueSync / the drain endpoint / cron reclaim push a
 # { gitSourceId } trigger here; the docolin-cron worker consumes it and drives the

@@ -8,6 +8,7 @@
   import Copy from "@lucide/svelte/icons/copy";
   import Check from "@lucide/svelte/icons/check";
   import Mail from "@lucide/svelte/icons/mail";
+  import { writeClipboard } from "$lib/client/clipboard";
 
   // URL-derived UID renders immediately in the reference block while the
   // rest of the claim (slug, requester displayName, etc.) fetches from
@@ -86,7 +87,7 @@
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   async function copyUid(): Promise<void> {
-    await navigator.clipboard.writeText(uidFromUrl);
+    await writeClipboard(uidFromUrl);
     copied = true;
     if (copyResetTimer) clearTimeout(copyResetTimer);
     copyResetTimer = setTimeout(() => {

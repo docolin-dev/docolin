@@ -135,7 +135,7 @@ export async function renderPreviewDoco(
     playground: false,
     // org="preview", project=id so DocoView's internal URLs resolve to /preview/{id}/…
     org: { slug: "preview", displayName: ctx.projectName },
-    project: { slug: ctx.projectId, displayName: ctx.projectName },
+    project: { id: ctx.projectId, slug: ctx.projectId, displayName: ctx.projectName },
     gitSource: { repoUrl: "", defaultBranch: "" },
     pathInSource: doco.pathInSource,
     doco: {

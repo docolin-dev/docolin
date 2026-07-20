@@ -70,7 +70,7 @@ export interface DocoViewData {
   // skips every doco-id-keyed API call.
   playground: boolean;
   org: { slug: string; displayName: string | null };
-  project: { slug: string; displayName: string | null };
+  project: { id: string; slug: string; displayName: string | null };
   gitSource: { repoUrl: string; defaultBranch: string };
   pathInSource: string | null;
   doco: DocoViewDoco;

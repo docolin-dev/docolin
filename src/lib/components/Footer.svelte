@@ -93,6 +93,9 @@
         <a href={localizeHref("/privacy")} class="hover:text-foreground transition-colors"
           >{m.home_footer_privacy()}</a
         >
+        <a href={localizeHref("/stats")} class="hover:text-foreground transition-colors"
+          >{m.home_footer_stats()}</a
+        >
         <a href={localizeHref("/terms")} class="hover:text-foreground transition-colors"
           >{m.home_footer_terms()}</a
         >

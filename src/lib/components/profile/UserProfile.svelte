@@ -56,6 +56,14 @@
     {profile.stats.verifications === 1
       ? m.profile_stat_verifications_one()
       : m.profile_stat_verifications({ count: profile.stats.verifications })}
+    <span aria-hidden="true">·</span>
+    {profile.stats.reads === 1
+      ? m.profile_stat_reads_one()
+      : m.profile_stat_reads({ count: profile.stats.reads })}
+    <span aria-hidden="true">·</span>
+    {profile.stats.aiFetches === 1
+      ? m.profile_stat_ai_fetches_one()
+      : m.profile_stat_ai_fetches({ count: profile.stats.aiFetches })}
   </p>
 </header>
 

@@ -1,0 +1,25 @@
+# Thin analytics edge Worker. It proxies every request to the app Worker through SSR_ORIGIN
+# below, which is why the app keeps that hostname attached.
+
+name = "docolin-edge"
+main = "index.ts"
+compatibility_date = "2026-05-17"
+
+[vars]
+SSR_ORIGIN = "https://ssr.docolin.com"
+
+# Provision the current UTC year's HLL key as a Worker secret before enabling
+# the route, for example:
+# bunx wrangler secret put ANALYTICS_SECRET_YYYY -c workers/edge/wrangler.toml
+
+[[analytics_engine_datasets]]
+binding = "EVENTS"
+dataset = "docolin_events"
+
+[[analytics_engine_datasets]]
+binding = "UNIQUES"
+dataset = "docolin_uniques"
+
+[observability.logs]
+enabled = true
+invocation_logs = true

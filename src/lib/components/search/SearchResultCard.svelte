@@ -12,9 +12,10 @@
     /** The reader's inferred setup tags, so matching applies_to chips stand out. */
     setupTags: string[];
     locale: string;
+    onOpen?: () => void;
   }
 
-  let { result, setupTags, locale }: Props = $props();
+  let { result, setupTags, locale, onOpen }: Props = $props();
 
   const setupSet = $derived(new Set(setupTags));
   // Setup-matching tags first, capped, so the most relevant chips show.
@@ -42,6 +43,7 @@
            outside this <article>, so they stay independently clickable. -->
       <a
         href={localizeHref(result.href)}
+        onclick={onOpen}
         class="text-foreground group-hover:text-primary group-focus-within:text-primary transition-colors after:absolute after:inset-0 after:content-['']"
       >
         {result.title}
@@ -98,6 +100,7 @@
       {#each result.alternates as alt (alt.href)}
         <a
           href={localizeHref(alt.href)}
+          onclick={onOpen}
           class="group/alt hover:bg-foreground/5 flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2.5 text-xs transition-colors sm:px-6"
         >
           <History class="text-muted-foreground size-3.5 shrink-0" />

@@ -40,6 +40,7 @@ export interface DocoVersionSummary {
 }
 
 export interface DocoContent {
+  projectId: string;
   orgSlug: string;
   projectSlug: string;
   pathFromProjectRoot: string;
@@ -187,6 +188,7 @@ export async function getDocoContent(
   ]);
 
   return {
+    projectId: proj.projectId,
     orgSlug: proj.orgSlug,
     projectSlug: proj.projectSlug,
     pathFromProjectRoot,
@@ -471,11 +473,23 @@ export async function getDiscussionListMarkdown(
       t.isAnswered ? "answered" : "",
       t.isPinned ? "pinned" : "",
       `${String(t.replyCount)} ${t.replyCount === 1 ? "reply" : "replies"}`,
-      t.authorDeleted ? "deleted account" : (t.authorDisplayName ?? `@${t.authorHandle}`),
+      threadAuthorLabel(t),
     ].filter((tag) => tag.length > 0);
     return `- [#${String(t.number)} ${t.title}](${url}) · ${tags.join(" · ")}`;
   });
   const body = lines.length > 0 ? lines.join("\n") : "_No discussions yet._";
 
   return `---\n${frontmatter}\n---\n\n# Discussions: ${guideTitle}\n\n${body}\n`;
+}
+
+/** The display label for a discussion thread's author: the retired sentinel for a deleted
+ *  account, otherwise the display name, falling back to the @handle. */
+export function threadAuthorLabel(thread: {
+  authorDeleted: boolean;
+  authorDisplayName: string | null;
+  authorHandle: string;
+}): string {
+  return thread.authorDeleted
+    ? "deleted account"
+    : (thread.authorDisplayName ?? `@${thread.authorHandle}`);
 }

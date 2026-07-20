@@ -3,6 +3,7 @@
   import Copy from "@lucide/svelte/icons/copy";
   import Check from "@lucide/svelte/icons/check";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
+  import { writeClipboard } from "$lib/client/clipboard";
 
   // Brave disables the File System Access API by default. Rather than dead-end
   // the user, walk them through enabling the flag (they can't be linked to an
@@ -13,7 +14,7 @@
   let copied = $state(false);
   async function copyFlag(): Promise<void> {
     try {
-      await navigator.clipboard.writeText(FLAG);
+      await writeClipboard(FLAG);
       copied = true;
       setTimeout(() => {
         copied = false;

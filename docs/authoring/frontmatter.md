@@ -170,7 +170,7 @@ Each entry is a fact, not a filter. The platform reads these facts differently d
 
 ### `language` (optional, defaults to `en`)
 
-ISO 639-1 code (`en`, `de`, `fr`, ...). Defaults to `en` if omitted. A translation is simply the same `kind` with a different `language`; whether it is in sync with its source is inferred from git timestamps.
+A language tag (`en`, `de`, `pt-BR`, `zh-Hans-CN`, ...). Defaults to `en` if omitted, and is stored canonicalized, so `EN-us` becomes `en-US`. Only the language, script and region are kept, so `zh-Hans` and `zh-Hant` stay distinct while variants and extensions are dropped: `ca-ES-valencia` stores as `ca-ES`. Each part must be a real registered subtag, so an invented one is refused rather than published. Use the modern subtag: `yue`, not `zh-yue`. A tag docolin does not recognise fails the sync with an error naming the file. A translation is simply the same `kind` with a different `language`; whether it is in sync with its source is inferred from git timestamps.
 
 ### `difficulty` (optional)
 
@@ -304,6 +304,7 @@ A guide is valid when:
 - The required fields are present: `title`, `authors`, `schema_version`, `kind`, `type`.
 - `kind` starts with a real top-level domain and is 2 to 5 segments deep.
 - `type` is one of the four Diátaxis values.
+- `language`, if present, is a language tag docolin can canonicalize.
 - `references` is a list of well-formed URLs.
 - If `status: deprecated`, `superseded_by` is present.
 

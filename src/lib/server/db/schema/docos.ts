@@ -110,7 +110,7 @@ export const versions = pgTable(
       .default(sql`'{}'::text[]`),
     // Author attribution list. Each entry is either { userId: uuid } for docolin
     // users (handle resolved at parse time) or { name, username?, url? } for external
-    // attribution. See docs/frontmatter-format.md `authors` field.
+    // attribution. See the `authors` field in docs/authoring/frontmatter.md.
     authors: jsonb("authors")
       .notNull()
       .default(sql`'[]'::jsonb`),

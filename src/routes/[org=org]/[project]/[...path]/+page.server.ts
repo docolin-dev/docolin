@@ -22,10 +22,11 @@ import { recordStamp, retractStamp } from "$lib/verification/ingest";
 import { stampNetworkBucket } from "$lib/server/stamp-bucket";
 import type { StampOutcome } from "$lib/verification/score";
 import { LIMITS } from "$lib/limits";
+import { DOCO_META_HEADER, serializeDocoMeta } from "$lib/analytics/meta";
 // Dev-only markdown playground registry, shared with the link-preview endpoint.
 import { PANGO_PAGES, PANGO_SITEMAP } from "./pango/pages.ts";
 
-// Public doco viewer. URL shape per docs/frontmatter-format.md:
+// Public doco viewer. URL shape per docs/authoring/links-and-navigation.md:
 //   /{org-or-user}/{project}/{path-from-project-root}
 //
 // The `path` rest parameter captures `path-from-project-root`. We rebuild
@@ -96,7 +97,7 @@ export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }
       // PageData is a uniform shape (the playground just mirrors its description).
       metaDescription: page.description,
       org: { slug: "pangos", displayName: "Pango" },
-      project: { slug: "jungle-gym", displayName: "Pango's jungle gym" },
+      project: { id: "playground-project", slug: "jungle-gym", displayName: "Pango's jungle gym" },
       gitSource: { repoUrl: "", defaultBranch: "main" },
       pathInSource: null,
       doco: {
@@ -277,11 +278,24 @@ export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }
     resolveNavLink(doco.nextLink, navCtx),
   ]);
 
+  if (!isDataRequest) {
+    setHeaders({
+      [DOCO_META_HEADER]: serializeDocoMeta({
+        docoId: doco.docoId,
+        versionId: doco.versionId,
+        projectId: proj.projectId,
+        kindPath: fromLtree(doco.kind),
+        locale: doco.language,
+      }),
+    });
+  }
+
   return {
     playground: false,
     metaDescription,
     org: { slug: proj.orgSlug, displayName: proj.orgDisplayName },
     project: {
+      id: proj.projectId,
       slug: proj.projectSlug,
       displayName: proj.projectDisplayName,
     },

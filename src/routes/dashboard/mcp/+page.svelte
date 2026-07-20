@@ -10,6 +10,7 @@
   import ArrowRight from "@lucide/svelte/icons/arrow-right";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import KeyRound from "@lucide/svelte/icons/key-round";
+  import { writeClipboard } from "$lib/client/clipboard";
   import type { PageProps } from "./$types";
 
   let { data, form }: PageProps = $props();
@@ -29,8 +30,7 @@
   function copy(value: string): void {
     // Copy is best-effort: if the browser blocks clipboard access the token
     // stays on screen to select by hand, so a failure needs no error surface.
-    void navigator.clipboard
-      .writeText(value)
+    void writeClipboard(value)
       .then(() => {
         toast.success(m.mcp_tokens_copied_toast());
       })

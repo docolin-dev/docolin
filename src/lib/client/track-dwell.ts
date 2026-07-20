@@ -8,6 +8,8 @@ export interface DwellOptions {
   thresholdMs?: number;
   /** Called once, the moment accumulated active time crosses the threshold. */
   onThreshold: () => void;
+  /** Receives cumulative active-visible time while tracking and on cleanup. */
+  onProgress?: (activeMs: number) => void;
 }
 
 const DEFAULT_THRESHOLD_MS = 20_000;
@@ -37,21 +39,23 @@ export function trackDwell(options: DwellOptions): () => void {
     if (segmentStart !== null) {
       accumulatedMs += Date.now() - segmentStart;
       segmentStart = null;
+      options.onProgress?.(accumulatedMs);
     }
   };
 
   const cleanup = (): void => {
+    pause();
     document.removeEventListener("visibilitychange", onVisibilityChange);
     if (timer !== null) clearInterval(timer);
     timer = null;
   };
 
   const check = (): void => {
-    if (fired) return;
     const running = segmentStart !== null ? Date.now() - segmentStart : 0;
+    options.onProgress?.(accumulatedMs + running);
+    if (fired) return;
     if (accumulatedMs + running >= threshold) {
       fired = true;
-      cleanup();
       options.onThreshold();
     }
   };

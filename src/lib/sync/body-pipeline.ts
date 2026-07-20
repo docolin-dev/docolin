@@ -1,9 +1,6 @@
-import { unified } from "unified";
-import remarkParse from "remark-parse";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
 import remarkStringify from "remark-stringify";
-import { remarkDocomd, admonitionToMarkdown, tabToMarkdown } from "$lib/markdown/docomd";
+import { admonitionToMarkdown, tabToMarkdown } from "$lib/markdown/docomd";
+import { createDocomdParser } from "$lib/markdown/parse-phase";
 import { visit } from "unist-util-visit";
 import pLimit from "p-limit";
 import type { Plugin } from "unified";
@@ -101,11 +98,7 @@ const docomdToMarkdown: Plugin<[], Root> = function (): undefined {
 };
 
 export async function convertBody(body: string, options: BodyPipelineOptions): Promise<string> {
-  const processor = unified()
-    .use(remarkParse)
-    .use(remarkGfm)
-    .use(remarkMath)
-    .use(remarkDocomd)
+  const processor = createDocomdParser()
     .use(docomdToMarkdown)
     .use(imageRewritePlugin(options))
     .use(linkRewritePlugin(options))

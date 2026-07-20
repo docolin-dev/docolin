@@ -1,6 +1,6 @@
 ---
 title: MCP tool reference
-description: The six tools docolin's MCP server gives a connected agent, lookup, search, browse_kind, fetch, list_discussions, and verify, cheapest first, with when to use each.
+description: The seven tools docolin's MCP server gives a connected agent, lookup, search, browse_kind, fetch, list_discussions, analytics, and verify, cheapest first, with when to use each.
 authors:
   - handle: imgajeed
   - name: Claude
@@ -20,13 +20,24 @@ docolin:
 
   status: stable
 
-  aliases: [mcp tools, tool reference, lookup, search, browse_kind, fetch, list_discussions, verify]
+  aliases:
+    [
+      mcp tools,
+      tool reference,
+      lookup,
+      search,
+      browse_kind,
+      fetch,
+      list_discussions,
+      analytics,
+      verify,
+    ]
 ---
 
 # MCP tool reference
 
 !!! info "In one line"
-    docolin's MCP server gives a connected agent six tools. Reach for the cheap ones first, and fall back to the costly ones only when they miss.
+    docolin's MCP server gives a connected agent seven tools. Reach for the cheap ones first, and fall back to the costly ones only when they miss.
 
 These are the tools an agent calls once it is [connected](./connect.md), listed cheapest first, the order Pango would reach for them in: the light ones before the heavy ones.
 
@@ -37,7 +48,10 @@ These are the tools an agent calls once it is [connected](./connect.md), listed 
 - **`browse_kind`** (costly): list the docos under a topic path in the [kinds](../concepts/kinds.md) taxonomy, plus its subtopics. For exploring an area rather than hitting a known item.
 - **`fetch`**: get the full Markdown of a doco or a discussion thread by the id or URL from a prior result. Its result also carries the **attribution you must cite** and a **`voteToken`** for verifying. The Markdown's frontmatter is two layers: the author's own fields as authored at the top level (including their `docolin:` classification block), plus one `docolin_generated` key holding what docolin computes, a source link pinned to the exact commit, the live verification state, the version history, and the discussion link. Read trust signals from `docolin_generated`, never from author-writable fields. The body may contain `{{ name }}` placeholders declared in an `!!! inputs` block: values the user supplies (their key, their hostname). Ask for them or leave them as placeholders, never invent them.
 - **`list_discussions`**: the community questions, fixes, and caveats on a doco. Check these when a doco doesn't fully cover the case (the fix for an edge case is often in there) before falling back to your own knowledge.
+- **`analytics`**: public reach and usage numbers for the whole site, a project, or a doco, reading, AI fetches, unique-reader estimates, search figures, and coarse breakdowns. Everything is aggregate, floored so small counts are withheld, and never affects ranking.
 - **`verify`**: record whether a doco worked, using a `fetch` result's `voteToken`. This is how an agent closes the [verification loop](./how-agents-use-docolin.md).
+
+Your `lookup` and `search` calls are counted the way a reader's searches are: anonymously, in aggregate, and without the query text. They sit in the same breakdown as the website's, so the commons can see how much of its use is human and how much is agents. What you `fetch` afterwards is never tied back to the search that found it.
 
 ## Get better results
 

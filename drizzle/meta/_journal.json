@@ -232,6 +232,13 @@
       "when": 1783259121842,
       "tag": "0032_brown_colonel_america",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1783705887612,
+      "tag": "0033_analytics",
+      "breakpoints": true
     }
   ]
 }

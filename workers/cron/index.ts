@@ -2,8 +2,7 @@
 // that handler calls the docolin app's /api/cron/* endpoints with the shared
 // secret. It also consumes the sync queue: `queue()` turns each { gitSourceId }
 // message into one drain chunk on the app (/api/sync/drain), which re-enqueues
-// itself while work remains. All real logic lives in the main app; keeping this
-// worker dumb means we don't duplicate code or have two places to update.
+// itself while work remains. All real logic lives in the main app.
 
 import type { ScheduledEvent, ExecutionContext, MessageBatch } from "@cloudflare/workers-types";
 
@@ -18,14 +17,37 @@ interface SyncQueueMessage {
   gitSourceId: string;
 }
 
-// The cron jobs fired each tick. sync pulls fresh content; recompute-scores
-// refreshes Pango scores from the stamps ledger; embed-versions fills in the
-// dense search vectors for newly latest versions.
+// The content jobs fired each tick, in parallel. sync pulls fresh content; recompute-scores
+// refreshes Pango scores from the stamps ledger; embed-versions fills in the dense search
+// vectors for newly latest versions.
 const CRON_PATHS = ["/api/cron/sync", "/api/cron/recompute-scores", "/api/cron/embed-versions"];
 
+async function runAnalyticsJobs(env: Env): Promise<void> {
+  // Export only after the rollup succeeds. A day is exported once and then skipped forever, so
+  // an export that starts before the rollup finishes publishes an incomplete file permanently.
+  if (await triggerCron(env, "/api/cron/rollup-stats")) {
+    await triggerCron(env, "/api/cron/export-analytics");
+  }
+}
+
+/**
+ * Once an hour: the rollup rewrites two whole days of counters, well inside the export's own
+ * one-day lag. A range, so a denser schedule costs a repeated (idempotent) rollup rather than
+ * no rollup at all.
+ */
+function isAnalyticsTick(minuteOfHour: number): boolean {
+  return minuteOfHour < 15;
+}
+
 export default {
-  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(Promise.allSettled(CRON_PATHS.map((path) => triggerCron(env, path))));
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    const minuteOfHour = new Date(event.scheduledTime).getUTCMinutes();
+    ctx.waitUntil(
+      Promise.allSettled([
+        ...CRON_PATHS.map((path) => triggerCron(env, path)),
+        ...(isAnalyticsTick(minuteOfHour) ? [runAnalyticsJobs(env)] : []),
+      ]),
+    );
   },
 
   // One message = one git source to drain. Fire a single chunk via /api/sync/drain;
@@ -48,7 +70,7 @@ export default {
   },
 };
 
-async function triggerCron(env: Env, path: string): Promise<void> {
+async function triggerCron(env: Env, path: string): Promise<boolean> {
   const url = `${env.DOCOLIN_BASE_URL}${path}`;
   let res: Response;
   try {
@@ -62,22 +84,22 @@ async function triggerCron(env: Env, path: string): Promise<void> {
     console.error(
       `cron: fetch ${url} threw: ${err instanceof Error ? err.message : "unknown error"}`,
     );
-    return;
+    return false;
   }
 
   if (!res.ok) {
     const body = await safeText(res);
     console.error(`cron: ${url} returned ${String(res.status)} ${res.statusText}: ${body}`);
-    return;
+    return false;
   }
 
   const body = await safeText(res);
   console.log(`cron: ${url} OK: ${body}`);
+  return true;
 }
 
-// Triggers one drain chunk on the main app. Returns whether the call succeeded;
-// the app itself re-enqueues a follow-up message while work remains, so we only
-// need to fire one chunk and report delivery so the queue can retry on failure.
+// Triggers one drain chunk on the main app. Returns whether the call succeeded,
+// so the queue can retry a failed delivery.
 async function drainOne(env: Env, gitSourceId: string): Promise<boolean> {
   const url = `${env.DOCOLIN_BASE_URL}/api/sync/drain`;
   let res: Response;

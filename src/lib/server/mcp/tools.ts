@@ -3,12 +3,22 @@ import {
   buildDocoMarkdown,
   getDiscussionMarkdown,
   docoUrlPath,
+  threadAuthorLabel,
 } from "$lib/server/doco-content";
 import { resolveProjectBySlug, resolveDocoIdentity } from "$lib/server/doco-resolve";
 import { listThreads, type ThreadFilter } from "$lib/server/discussions";
 import { recordStamp } from "$lib/verification/ingest";
+import {
+  readSubjectStats,
+  readSiteUniqueYears,
+  readProjectUniqueYears,
+  readDocoUniqueYears,
+} from "$lib/server/analytics/public-stats";
 import { signVoteToken, verifyVoteToken } from "./vote-token";
 import { rebuildPathInSource, discussionRef } from "$lib/doco-urls";
+import type { AnalyticsEvent, DimensionsFor } from "$lib/analytics/events";
+import { searchEvents } from "$lib/analytics/buckets";
+import type { PublicSubjectStats, UniqueYear } from "$lib/analytics/subject-stats";
 
 // MCP tool definitions + implementations. The search family delegates to the
 // cacheable GET /api/search (one DTO, edge cache for repeats); fetch and
@@ -25,6 +35,8 @@ export interface ToolContext {
    * from it so they point at the serving instance: localhost in dev, the
    * canonical host in production (where origin equals the canonical URL). */
   origin: string;
+  /** Synchronous Analytics Engine write. No-op when the binding is unavailable. */
+  recordEvent: <E extends AnalyticsEvent>(event: E, dimensions: DimensionsFor<E>) => void;
 }
 
 export interface ToolDefinition {
@@ -117,6 +129,27 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     },
   },
   {
+    name: "analytics",
+    description:
+      "Read docolin's public analytics for the whole site, one project, or one doco: reading and AI-fetch activity over the last 90 days, unique-reader estimates, and coarse breakdowns (countries, referrers, scroll depth, read time). Every figure is an aggregate, floored so small counts are withheld, never tied to a visitor or session, and it never affects search ranking. Use scope=site for platform-wide reach, scope=project with a project url (/{org}/{project}), or scope=doco with a doco id/url from a search or fetch result.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: {
+          type: "string",
+          enum: ["site", "project", "doco"],
+          description: "What to report on.",
+        },
+        id: {
+          type: "string",
+          description:
+            "Required for project (a /{org}/{project} url) and doco (a doco id/url from a prior result). Omit for site.",
+        },
+      },
+      required: ["scope"],
+    },
+  },
+  {
     name: "verify",
     description:
       "Record a verification stamp on a doco you fetched, using the voteToken from its fetch result. Requires a personal token (Bearer auth); without one this returns a verifyUrl to hand the user instead, so do not call it unauthenticated, share that link. Set executed=true ONLY if you actually ran the steps and observed the result; otherwise it is recorded as a lighter read-based signal. Report the real outcome, or what the user told you it did on their system. Never fabricate a verification.",
@@ -144,6 +177,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
 // ── helpers ─────────────────────────────────────────────────────────────────
 
 interface SearchDtoResult {
+  docoId: string;
   title: string;
   description: string | null;
   snippet: string | null;
@@ -159,6 +193,35 @@ interface SearchDtoResult {
     pangoScore: number | null;
     publishedAt: string | null;
   }[];
+}
+
+function recordImpressions(ctx: ToolContext, tool: string, results: SearchDtoResult[]): void {
+  for (const result of results) {
+    ctx.recordEvent("mcp_impression", { docoId: result.docoId, tool });
+  }
+}
+
+/**
+ * Counts an AI search. Only the query-driven tools call this; browsing a kind is not a search.
+ * The kind an agent passes is free text, so it goes through the same gate as a reader's filter
+ * before it can become public data.
+ */
+function recordMcpSearch(
+  ctx: ToolContext,
+  kind: string | undefined,
+  results: SearchDtoResult[],
+): void {
+  for (const event of searchEvents(
+    "mcp",
+    kind,
+    results.map((result) => result.docoId),
+  )) {
+    if (event.event === "search_impression") {
+      ctx.recordEvent(event.event, { surface: event.surface, docoId: event.docoId });
+    } else {
+      ctx.recordEvent(event.event, { surface: event.surface, bucket: event.bucket });
+    }
+  }
 }
 interface SearchDto {
   total: number;
@@ -240,6 +303,63 @@ function parseResourceId(
   return { org, project, path: rest.join("/"), discussionRef: null };
 }
 
+// A project id/url reduces to its first two path segments (org, project); unlike
+// a doco id there is no trailing path.
+function parseOrgProject(id: string): { org: string; project: string } | null {
+  let s = id.trim();
+  if (s.startsWith("http://") || s.startsWith("https://")) s = new URL(s).pathname;
+  if (s.startsWith("/")) s = s.slice(1);
+  const parts = s.split("/").filter((p) => p.length > 0);
+  return parts.length >= 2 ? { org: parts[0], project: parts[1] } : null;
+}
+
+/** The activity window this tool reports, matching what its description promises an agent. */
+const ACTIVITY_WINDOW_DAYS = 90;
+
+function summarizeSubjectStats(
+  stats: PublicSubjectStats,
+  years: UniqueYear[],
+): Record<string, unknown> {
+  // `daily` is ordered oldest to newest and runs longer than this window, so the tail is the
+  // most recent ACTIVITY_WINDOW_DAYS.
+  const activity = stats.daily.slice(-ACTIVITY_WINDOW_DAYS).reduce(
+    (acc, day) => ({
+      reads: acc.reads + day.reads,
+      pageRequests: acc.pageRequests + day.pageRequests,
+      aiFetches: acc.aiFetches + day.aiFetches,
+      readerActions: acc.readerActions + day.actions,
+    }),
+    { reads: 0, pageRequests: 0, aiFetches: 0, readerActions: 0 },
+  );
+  // null means the window fell below the privacy floor, so it is omitted rather than reported.
+  // coversDays travels with the figure: the key names the window asked for, not the span the
+  // count covers, and the two differ early in the year.
+  const uniqueByWindow: Record<string, { readers: number; coversDays: number }> = {};
+  for (const window of stats.uniqueWindows) {
+    if (window.readers !== null) {
+      uniqueByWindow[`last${String(window.days)}Days`] = {
+        readers: window.readers,
+        coversDays: window.coversDays,
+      };
+    }
+  }
+  const breakdowns =
+    stats.breakdowns === null
+      ? null
+      : Object.fromEntries(
+          Object.entries(stats.breakdowns).map(([key, rows]) => [key, (rows ?? []).slice(0, 8)]),
+        );
+  return {
+    window: `last ${String(ACTIVITY_WINDOW_DAYS)} days`,
+    activity,
+    uniqueReaders: { estimatedByWindow: uniqueByWindow, byYear: years },
+    breakdownWindow: "all time",
+    breakdowns,
+    breakdownFloor: stats.breakdownThreshold,
+    note: "Aggregate and privacy-floored; small counts are withheld. Never per-visitor and never affects ranking.",
+  };
+}
+
 function asStringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out = value.filter((v): v is string => typeof v === "string");
@@ -274,6 +394,8 @@ export async function executeTool(
         appliesTo: asStringArray(args.applies_to),
         limit: clampLimit(args.limit, 8, 20),
       });
+      recordImpressions(ctx, "lookup", dto.results);
+      recordMcpSearch(ctx, asString(args.kind), dto.results);
       return { total: dto.total, results: dto.results.map((r) => toResultItem(r, ctx.origin)) };
     }
     case "search": {
@@ -286,6 +408,8 @@ export async function executeTool(
         appliesTo: asStringArray(args.applies_to),
         limit: clampLimit(args.limit, 8, 20),
       });
+      recordImpressions(ctx, "search", dto.results);
+      recordMcpSearch(ctx, asString(args.kind), dto.results);
       return { total: dto.total, results: dto.results.map((r) => toResultItem(r, ctx.origin)) };
     }
     case "browse_kind": {
@@ -301,6 +425,7 @@ export async function executeTool(
       const subtopics = (dto.facets?.kind ?? [])
         .map((k) => ({ kind: k.path.replaceAll(".", "/").replaceAll("_", "-"), count: k.count }))
         .filter((s) => s.kind !== kind);
+      recordImpressions(ctx, "browse_kind", dto.results);
       return {
         kind,
         total: dto.total,
@@ -327,6 +452,10 @@ export async function executeTool(
 
       const content = await getDocoContent(parsed.org, parsed.project, parsed.path);
       if (content === null) return { error: "doco not found" };
+      ctx.recordEvent("mcp_fetch", {
+        docoId: content.docoId,
+        versionId: content.versionId,
+      });
       const voteToken = await signVoteToken(content.versionId);
       return {
         id,
@@ -397,12 +526,59 @@ export async function executeTool(
             title: t.title,
             status: t.status,
             answered: t.isAnswered,
-            author: t.authorDeleted
-              ? "deleted account"
-              : (t.authorDisplayName ?? `@${t.authorHandle}`),
+            author: threadAuthorLabel(t),
             replyCount: t.replyCount,
           };
         }),
+      };
+    }
+    case "analytics": {
+      const scope = asString(args.scope);
+      if (scope !== "site" && scope !== "project" && scope !== "doco") {
+        return { error: "scope must be site, project, or doco" };
+      }
+      if (scope === "site") {
+        const [stats, years] = await Promise.all([
+          readSubjectStats("site", ""),
+          readSiteUniqueYears(),
+        ]);
+        return { scope, subject: "docolin (site-wide)", ...summarizeSubjectStats(stats, years) };
+      }
+      const id = asString(args.id);
+      if (id === undefined) return { error: `id is required for scope=${scope}` };
+      if (scope === "project") {
+        const target = parseOrgProject(id);
+        if (target === null) return { error: "expected a project url like /org/project" };
+        const proj = await resolveProjectBySlug(target.org, target.project);
+        if (proj === null) return { error: "project not found" };
+        const [stats, years] = await Promise.all([
+          readSubjectStats("project", proj.projectId),
+          readProjectUniqueYears(proj.projectId),
+        ]);
+        return {
+          scope,
+          subject: `/${target.org}/${target.project}`,
+          ...summarizeSubjectStats(stats, years),
+        };
+      }
+      const parsed = parseResourceId(id);
+      if (parsed === null) return { error: "expected a doco id/url from a prior result" };
+      if (parsed.discussionRef !== null) return { error: "expected a doco id, not a discussion" };
+      const content = await getDocoContent(parsed.org, parsed.project, parsed.path);
+      if (content === null) return { error: "doco not found" };
+      const [stats, years] = await Promise.all([
+        readSubjectStats("doco", content.docoId),
+        readDocoUniqueYears(content.docoId),
+      ]);
+      return {
+        scope,
+        subject: {
+          id,
+          title: content.title,
+          url: `${ctx.origin}${docoUrlPath(content)}`,
+          verification: verificationLabel(content.pangoScore),
+        },
+        ...summarizeSubjectStats(stats, years),
       };
     }
     case "verify": {

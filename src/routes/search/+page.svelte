@@ -28,6 +28,7 @@
     SearchResponse,
   } from "$lib/components/search/types";
   import { getInferredSetup, getTuned, setTuned, clearSetup } from "$lib/client/setup-profile";
+  import { createSearchReporter } from "$lib/client/search-analytics";
 
   // The full hybrid search surface (the ⌘K palette and hero are the instant
   // lexical paths). The HTML shell is reader-independent (state lives in the URL,
@@ -46,6 +47,8 @@
   // The box mirrors the URL query but stays editable; typing reassigns it and a
   // debounce pushes it back to the URL (which re-syncs it on back/forward).
   let queryInput = $derived(filters.q);
+
+  const reporter = createSearchReporter("search");
 
   let results = $state<SearchResult[]>([]);
   let facets = $state<SearchFacets | null>(null);
@@ -100,6 +103,11 @@
       if (!res.ok) throw new Error(`search failed: ${String(res.status)}`);
       const data = (await res.json()) as SearchResponse;
       results = data.results;
+      reporter.onResults(
+        filters.q,
+        data.results.map((result) => result.docoId),
+        filters.kind,
+      );
       if (withFacets) {
         facets = data.facets;
         total = data.total;
@@ -187,6 +195,9 @@
     setupTags = getInferredSetup();
     tuned = getTuned();
     mounted = true;
+    return () => {
+      reporter.destroy();
+    };
   });
 
   // Active-filter chips: each removes exactly its own filter.
@@ -451,8 +462,15 @@
           </p>
         {/if}
         <div class="flex flex-col gap-4">
-          {#each results as result (result.href)}
-            <SearchResultCard {result} setupTags={tuned ? setupTags : []} {locale} />
+          {#each results as result, rank (result.href)}
+            <SearchResultCard
+              {result}
+              setupTags={tuned ? setupTags : []}
+              {locale}
+              onOpen={() => {
+                reporter.onClick(result.docoId, rank);
+              }}
+            />
           {/each}
         </div>
 

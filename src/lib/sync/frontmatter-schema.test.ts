@@ -107,6 +107,63 @@ describe("docoFrontmatterSchema", () => {
     });
   });
 
+  describe("language", () => {
+    const parseLanguage = (language?: string): { success: boolean; value?: string } => {
+      const fm = validFrontmatter() as { docolin: Record<string, unknown> };
+      if (language === undefined) delete fm.docolin.language;
+      else fm.docolin.language = language;
+      const result = docoFrontmatterSchema.safeParse(fm);
+      return { success: result.success, value: result.data?.docolin.language };
+    };
+
+    it("defaults to en, and canonicalizes what it stores", () => {
+      expect(parseLanguage(undefined)).toEqual({ success: true, value: "en" });
+      expect(parseLanguage("EN-us")).toEqual({ success: true, value: "en-US" });
+      expect(parseLanguage("pt-br")).toEqual({ success: true, value: "pt-BR" });
+    });
+
+    it("keeps only the part that names a language", () => {
+      // `-x-` subtags are arbitrary and unbounded, and this value reaches a response header on
+      // every page load as well as a public analytics bucket.
+      expect(parseLanguage("en-x-" + "abcdefgh-".repeat(50) + "end")).toEqual({
+        success: true,
+        value: "en",
+      });
+    });
+
+    it("rejects what is not a language tag", () => {
+      for (const bad of ["en_US", "", "   ", "root", "i-klingon", "BUY CRYPTO NOW"]) {
+        expect(parseLanguage(bad).success).toBe(false);
+      }
+    });
+
+    it("rejects a well-formed tag that names no real language", () => {
+      // A 5-to-8 letter primary subtag is legal BCP-47, so this parses cleanly and would be
+      // spelled out in the search facet as "buycrypt (Free, Latin America)".
+      for (const bad of ["buycrypt-Free-419", "hackthis-Scam-001", "zzzzzz", "und"]) {
+        expect(parseLanguage(bad).success).toBe(false);
+      }
+    });
+
+    it("never echoes the rejected value", () => {
+      const fm = validFrontmatter() as { docolin: Record<string, unknown> };
+      fm.docolin.language = "SECRET-SPAM-" + "x".repeat(5000);
+      const result = docoFrontmatterSchema.safeParse(fm);
+
+      expect(result.success).toBe(false);
+      expect(result.error?.issues[0].message).not.toContain("SECRET-SPAM");
+      expect(result.error?.issues[0].message.length).toBeLessThan(200);
+    });
+
+    it("accepts a language whose name the runtime may not know", () => {
+      // Checked by CLDR expansion rather than by a display-name list, which differs per runtime
+      // and would have failed these in production while passing them here.
+      for (const tag of ["bo", "gsw", "se", "sat", "nan", "hyw"]) {
+        expect(parseLanguage(tag)).toEqual({ success: true, value: tag });
+      }
+    });
+  });
+
   describe("kind path", () => {
     it("accepts 2-5 valid segments", () => {
       for (const path of [

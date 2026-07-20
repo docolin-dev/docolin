@@ -1,4 +1,5 @@
 import { env } from "$lib/server/env";
+import { cachePurgeTargets } from "./cache-purge-targets";
 
 // Cloudflare cache purge for doco latest URLs. After a sync publishes new
 // versions, we tell CF to drop the cached HTML for every affected URL so the
@@ -63,17 +64,19 @@ export async function purgeCacheEverything(): Promise<boolean> {
 export async function purgeCacheUrls(urls: string[]): Promise<void> {
   if (urls.length === 0) return;
 
+  const targets = cachePurgeTargets(urls, env.CLOUDFLARE_CACHE_ORIGIN);
+
   const zoneId = env.CLOUDFLARE_ZONE_ID;
   const purgeToken = env.CLOUDFLARE_CACHE_PURGE_TOKEN;
   if (!zoneId || !purgeToken) {
     console.warn(
-      `Cache purge skipped: CLOUDFLARE_ZONE_ID / CLOUDFLARE_CACHE_PURGE_TOKEN unset. ${urls.length.toString()} URL(s) would have been purged.`,
+      `Cache purge skipped: CLOUDFLARE_ZONE_ID / CLOUDFLARE_CACHE_PURGE_TOKEN unset. ${targets.length.toString()} URL(s) would have been purged.`,
     );
     return;
   }
 
-  for (let i = 0; i < urls.length; i += PURGE_CHUNK_SIZE) {
-    const chunk = urls.slice(i, i + PURGE_CHUNK_SIZE);
+  for (let i = 0; i < targets.length; i += PURGE_CHUNK_SIZE) {
+    const chunk = targets.slice(i, i + PURGE_CHUNK_SIZE);
     try {
       const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/purge_cache`, {
         method: "POST",

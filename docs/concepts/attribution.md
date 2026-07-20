@@ -22,7 +22,7 @@ docolin:
 
   aliases: [attribution, authors, credit, citation, byline]
 
-  prev: ./verification.md
+  prev: ./analytics.md
   next: ./privacy.md
 ---
 

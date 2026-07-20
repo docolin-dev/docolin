@@ -3,23 +3,12 @@ import { eq } from "drizzle-orm";
 import type { RequestHandler } from "./$types";
 import { db } from "$lib/server/db";
 import { versions } from "$lib/server/db/schema";
+import { isUuid } from "$lib/analytics/uuid";
 
 // Live Pango Score for a version. The doco page HTML is long-cached, so it bakes
 // a possibly-stale score; the viewer refetches this after hydration to update the
 // number in place (cache-first: mutable public data hydrates client-side, so we
 // never have to purge the doco page on a stamp or recompute).
-
-// Structural uuid check (no regex per house style): right length and hyphen
-// positions. Keeps an obviously-malformed id from reaching the uuid column.
-function isUuid(value: string): boolean {
-  return (
-    value.length === 36 &&
-    value[8] === "-" &&
-    value[13] === "-" &&
-    value[18] === "-" &&
-    value[23] === "-"
-  );
-}
 
 export const GET: RequestHandler = async ({ params, setHeaders }) => {
   if (!isUuid(params.versionId)) error(404);

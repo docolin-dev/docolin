@@ -4,6 +4,7 @@
   import Check from "@lucide/svelte/icons/check";
   import AlertTriangle from "@lucide/svelte/icons/alert-triangle";
   import { toast } from "svelte-sonner";
+  import { writeClipboard } from "$lib/client/clipboard";
   import type { ImportedDocoError } from "$lib/preview/import-project";
 
   // Hard validation errors (the doco wouldn't sync). Replaces the article with a
@@ -50,7 +51,7 @@
   let copied = $state(false);
   async function copyPrompt(): Promise<void> {
     try {
-      await navigator.clipboard.writeText(buildPrompt());
+      await writeClipboard(buildPrompt());
       copied = true;
       setTimeout(() => {
         copied = false;

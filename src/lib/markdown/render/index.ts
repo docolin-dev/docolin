@@ -1,7 +1,3 @@
-import { unified } from "unified";
-import remarkParse from "remark-parse";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
 import remarkRehype from "remark-rehype";
 import rehypeKatex from "rehype-katex";
 import rehypeStringify from "rehype-stringify";
@@ -23,13 +19,13 @@ declare module "vfile" {
   }
 }
 import {
-  remarkDocomd,
   remarkAttrList,
   remarkBlockAttrList,
   remarkTabGroup,
   remarkChart,
   remarkTree,
 } from "$lib/markdown/docomd";
+import { createDocomdParser } from "$lib/markdown/parse-phase";
 import { slugify } from "$lib/slug";
 import { admonitionHandler } from "./admonition.ts";
 import { tabbedSetHandler } from "./tabs.ts";
@@ -52,8 +48,9 @@ import { rehypeSanitizeUrls } from "./sanitize.ts";
 // attributes) on the HAST tree, which works at the edge unlike a DOM-based
 // sanitizer.
 
-// Bump to invalidate every cached rendered page on the next read (it changes the
-// cache key); no DB backfill needed.
+// Bump on any change to what a page renders, or to text derived from it and baked
+// into the page (the TOC, and the excerpt behind meta description / og:description
+// / JSON-LD). Purged on the next sync cron tick, not on deploy; no DB backfill.
 // 3: docomd feature wave (diff viewer, output box, swatches/copy, media, linenums
 //    starts, labeled diff fallback).
 // 4: re-purge only. The wave's docs were synced and read while the old worker was
@@ -67,7 +64,9 @@ import { rehypeSanitizeUrls } from "./sanitize.ts";
 //    deploy first, docs after it is verifiably live) applies even with webhooks
 //    off; wait for the new build to actually serve before resyncing.
 // 7: file trees ({ .tree } lists, incl. the .annotate combination).
-export const RENDERER_VERSION = "7";
+// 8: TOC and excerpt use the renderer's parse phase (math in a heading or lead
+//    paragraph).
+export const RENDERER_VERSION = "8";
 
 /** Shiki dual theme: light + dark emitted together as CSS variables
  *  (`defaultColor: false`), so rendered code switches with the `.dark` class with
@@ -328,11 +327,7 @@ export interface RenderOptions {
 export function createMarkdownRenderer(
   highlight: Highlight,
 ): (source: string, options?: RenderOptions) => Promise<string> {
-  const processor = unified()
-    .use(remarkParse)
-    .use(remarkGfm)
-    .use(remarkMath)
-    .use(remarkDocomd)
+  const processor = createDocomdParser()
     .use(remarkTabGroup)
     .use(remarkAttrList)
     .use(remarkChart)
@@ -386,7 +381,7 @@ export interface TocEntry {
   id: string;
 }
 
-const tocProcessor = unified().use(remarkParse).use(remarkGfm).use(remarkDocomd);
+const tocProcessor = createDocomdParser();
 
 /** Pulls top-level h2/h3 headings for the doco viewer's table of contents. h1 is
  *  the page title (shown separately) and h4+ is too granular. */

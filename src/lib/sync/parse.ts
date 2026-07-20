@@ -3,6 +3,22 @@ import { docoFrontmatterSchema, type DocoFrontmatter } from "./frontmatter-schem
 import { parseTimeEstimate, type TimeEstimateRange } from "./time-estimate";
 import { LIMITS } from "$lib/limits";
 
+/**
+ * Bounds an issue message before it is recorded.
+ *
+ * Applied at the sink, because most of these messages are not ours: zod's unrecognized-key error
+ * quotes the author's YAML key and the YAML parser quotes source text, and a key written in the
+ * explicit `? `/`: ` form has no length limit of its own. A recorded message is stored as jsonb,
+ * rendered in the dashboard, and pasted verbatim into the copy-to-AI prompt, so an unbounded one
+ * puts the whole file through all three. Cut by code point so the stored jsonb stays well formed.
+ */
+const MAX_ISSUE_MESSAGE_CHARS = 300;
+
+function boundedIssueMessage(message: string): string {
+  const cut = Array.from(message).slice(0, MAX_ISSUE_MESSAGE_CHARS);
+  return cut.length < Array.from(message).length ? `${cut.join("")}...` : cut.join("");
+}
+
 // Storage-shape author entry. Handles are resolved to userIds at sync time (see
 // resolve-authors.ts); external entries are stored exactly as written.
 // Discriminated by which fields are present (userId vs name).
@@ -80,7 +96,9 @@ export function parseDocoFile(source: string): ParseResult {
       ok: false,
       error: {
         code: "yaml_parse_error",
-        message: err instanceof Error ? err.message : "Failed to parse YAML frontmatter",
+        message: boundedIssueMessage(
+          err instanceof Error ? err.message : "Failed to parse YAML frontmatter",
+        ),
         details: {},
       },
     };
@@ -98,7 +116,7 @@ export function parseDocoFile(source: string): ParseResult {
         details: {
           issues: schemaResult.error.issues.map((i) => ({
             path: i.path.join("."),
-            message: i.message,
+            message: boundedIssueMessage(i.message),
           })),
         },
       },

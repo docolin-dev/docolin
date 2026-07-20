@@ -4,3 +4,4 @@ node_modules
 bun.lock
 src/paraglide
 tmp
+static/data/world-countries.geojson

@@ -1,4 +1,4 @@
-import { and, count, desc, eq, isNull, isNotNull, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull, isNotNull, sql, type SQL } from "drizzle-orm";
 import { db } from "$lib/server/db";
 import {
   discussionReplies,
@@ -12,6 +12,7 @@ import {
   users,
 } from "$lib/server/db/schema";
 import { listedDocoSelection, toListedDoco, type ListedDoco } from "$lib/server/doco-rows";
+import { statsTotal } from "$lib/server/db/schema/analytics";
 
 // Public profile data for /{slug}. The slug namespace is shared: every user's
 // personal org carries their handle as its slug, so one lookup serves both
@@ -37,6 +38,8 @@ export interface UserProfileStats {
   discussions: number;
   replies: number;
   verifications: number;
+  reads: number;
+  aiFetches: number;
 }
 
 export interface ProfileProject {
@@ -74,14 +77,17 @@ function authoredBy(userId: string): SQL {
   return sql`${latestVersions.authors} @> ${JSON.stringify([{ userId }])}::jsonb`;
 }
 
+function userDocoWhere(userId: string, personalOrgId: string | null): SQL {
+  return personalOrgId === null
+    ? authoredBy(userId)
+    : sql`(${authoredBy(userId)} OR ${projects.ownerOrgId} = ${personalOrgId})`;
+}
+
 async function userDocos(userId: string, personalOrgId: string | null): Promise<ProfileDoco[]> {
   // Docos they authored anywhere on docolin, plus docos hosted under their
   // personal org (a maintainer's synced project counts even when frontmatter
   // doesn't attribute them).
-  const where =
-    personalOrgId === null
-      ? authoredBy(userId)
-      : sql`(${authoredBy(userId)} OR ${projects.ownerOrgId} = ${personalOrgId})`;
+  const where = userDocoWhere(userId, personalOrgId);
   const rows = await db
     .select(listedDocoSelection)
     .from(latestVersions)
@@ -150,8 +156,16 @@ async function orgProjects(orgId: string): Promise<ProfileProject[]> {
     .sort((a, b) => b.docoCount - a.docoCount);
 }
 
-async function userStats(userId: string, docosShown: number): Promise<UserProfileStats> {
-  const [discussionRows, replyRows, stampRows] = await Promise.all([
+async function userStats(userId: string, personalOrgId: string | null): Promise<UserProfileStats> {
+  const authoredDocos = await db
+    .select({ id: docos.id })
+    .from(latestVersions)
+    .innerJoin(docos, and(eq(docos.id, latestVersions.docoId), isNull(docos.deletedAt)))
+    .innerJoin(projects, eq(projects.id, docos.projectId))
+    .where(userDocoWhere(userId, personalOrgId));
+  const docoIds = authoredDocos.map((doco) => doco.id);
+
+  const [discussionRows, replyRows, stampRows, reachRows] = await Promise.all([
     db
       .select({ n: count() })
       .from(discussions)
@@ -163,15 +177,29 @@ async function userStats(userId: string, docosShown: number): Promise<UserProfil
         and(eq(discussionReplies.createdByUserId, userId), isNull(discussionReplies.hiddenAt)),
       ),
     db.select({ n: count() }).from(stamps).where(eq(stamps.voterUserId, userId)),
+    docoIds.length === 0
+      ? Promise.resolve([])
+      : db
+          .select({ metric: statsTotal.metric, n: sql<string>`sum(${statsTotal.n})::text` })
+          .from(statsTotal)
+          .where(
+            and(
+              eq(statsTotal.subjectType, "doco"),
+              inArray(statsTotal.subjectId, docoIds),
+              inArray(statsTotal.metric, ["read", "mcp_fetch"]),
+              eq(statsTotal.bucket, ""),
+            ),
+          )
+          .groupBy(statsTotal.metric),
   ]);
+  const reach = new Map(reachRows.map((row) => [row.metric, Number(row.n)]));
   return {
-    // The doco list is capped at DOCO_LIMIT, so its length is the count for
-    // every realistic profile today; a "and N more" treatment can come with
-    // pagination if anyone outgrows the cap.
-    docos: docosShown,
+    docos: docoIds.length,
     discussions: discussionRows[0]?.n ?? 0,
     replies: replyRows[0]?.n ?? 0,
     verifications: stampRows[0]?.n ?? 0,
+    reads: reach.get("read") ?? 0,
+    aiFetches: reach.get("mcp_fetch") ?? 0,
   };
 }
 
@@ -216,7 +244,7 @@ export async function getProfile(slug: string): Promise<Profile | null> {
       handle: user.handle,
       displayName: user.displayName,
       since: user.createdAt.toISOString(),
-      stats: await userStats(user.id, docoList.length),
+      stats: await userStats(user.id, user.personalOrgId),
       docos: docoList,
     };
   }

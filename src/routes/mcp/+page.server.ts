@@ -1,4 +1,5 @@
 import type { PageServerLoad } from "./$types";
+import { publicRequestOrigin } from "$lib/site";
 
 // Public MCP landing. No per-user content; the only dynamic value is the
 // endpoint URL, derived from the request origin and identical for every reader
@@ -10,5 +11,5 @@ export const load: PageServerLoad = ({ url, setHeaders, isDataRequest }) => {
       ? "private, no-store"
       : "public, max-age=300, s-maxage=2592000, stale-while-revalidate=604800",
   });
-  return { endpoint: `${url.origin}/api/mcp` };
+  return { endpoint: `${publicRequestOrigin(url)}/api/mcp` };
 };

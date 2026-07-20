@@ -16,7 +16,8 @@ import {
 //
 // Source of truth (markdown) lives in the DB; rendered HTML is computed on read
 // in load functions and cached at the edge. Bumping RENDERER_VERSION (in the
-// render module) invalidates every cached page on the next read.
+// render module) purges that cache on the next sync cron tick, not on deploy, so
+// a new renderer serves alongside stale HTML until the tick lands.
 //
 // Used by every server surface that displays user-authored text (inbox, docos,
 // versions, discussions). Keep this the only server path that produces HTML so

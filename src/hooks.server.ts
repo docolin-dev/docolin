@@ -1,5 +1,6 @@
 import type { Handle } from "@sveltejs/kit";
 import { sequence } from "@sveltejs/kit/hooks";
+import { isBeaconPath } from "$lib/analytics/meta";
 import { authService } from "$lib/server/auth";
 import { createRequestDb, runWithDb } from "$lib/server/db";
 import { findUserByWorkosId } from "$lib/server/users";
@@ -18,6 +19,10 @@ const paraglideHandle: Handle = ({ event, resolve }) =>
   });
 
 const authHandle: Handle = async ({ event, resolve }) => {
+  // The public analytics beacons are validated entirely by their endpoints and never read
+  // identity, so skip WorkOS session parsing and the user lookup on these high-volume writes.
+  if (isBeaconPath(event.url.pathname)) return resolve(event);
+
   const { auth, refreshedSessionData } = await authService.withAuth(event.request);
   event.locals.auth = auth;
 
@@ -57,6 +62,10 @@ const authHandle: Handle = async ({ event, resolve }) => {
 // Closing in a finally raced with that background work. Runs before authHandle,
 // which queries the DB.
 const dbHandle: Handle = ({ event, resolve }) => {
+  // The beacons write directly to Analytics Engine and do no Neon work, so they never take a
+  // connection.
+  if (isBeaconPath(event.url.pathname)) return resolve(event);
+
   const { db } = createRequestDb();
   return runWithDb(db, () => resolve(event));
 };

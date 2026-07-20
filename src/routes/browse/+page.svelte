@@ -15,6 +15,7 @@
   import { kindLabel } from "$lib/kind-label";
   import { relativeTime } from "$lib/relative-time";
   import { getInferredSetup } from "$lib/client/setup-profile";
+  import { publicRequestHref, publicRequestOrigin } from "$lib/site";
   import type { ListedDoco } from "$lib/server/doco-rows";
   import type { PageProps } from "./$types";
 
@@ -31,6 +32,7 @@
 
   let { data }: PageProps = $props();
   const locale = $derived(getLocale());
+  const canonicalHref = $derived(publicRequestHref(page.url));
   const feed = $derived(data.feed);
 
   const hero = $derived(feed.trending.at(0) ?? null);
@@ -110,14 +112,14 @@
     "@type": "CollectionPage",
     name: m.browse_heading(),
     description: m.browse_meta_description(),
-    url: page.url.href,
+    url: canonicalHref,
     mainEntity: {
       "@type": "ItemList",
       numberOfItems: data.roots.length,
       itemListElement: data.roots.map((card, i) => ({
         "@type": "ListItem",
         position: i + 1,
-        url: new URL(`/${card.root}`, page.url.origin).href,
+        url: new URL(`/${card.root}`, publicRequestOrigin(page.url)).href,
         name: kindLabel(card.root),
       })),
     },
@@ -131,7 +133,7 @@
   <meta property="og:title" content={m.browse_meta_title()} />
   <meta property="og:description" content={m.browse_meta_description()} />
   <meta property="og:type" content="website" />
-  <meta property="og:url" content={page.url.href} />
+  <meta property="og:url" content={canonicalHref} />
   <meta property="og:locale" content={locale} />
   <!-- eslint-disable-next-line svelte/no-at-html-tags -->
   {@html jsonLdHtml}

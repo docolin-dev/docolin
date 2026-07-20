@@ -1,8 +1,8 @@
 # Tiny standalone Cloudflare Worker with two jobs: it fires the docolin cron
-# endpoints on a schedule, and it consumes the sync queue (the main app can't host
-# a queue() handler, since adapter-cloudflare only emits a fetch handler). Each
-# queue message triggers one drain chunk on the app via /api/sync/drain. Lives
-# outside the main project because that adapter supports neither cron nor queues.
+# endpoints on a schedule, and it consumes the sync queue. Lives outside the main
+# project because adapter-cloudflare only emits a fetch handler, so the app can
+# host neither a scheduled() nor a queue() handler. Each queue message triggers
+# one drain chunk on the app via /api/sync/drain.
 #
 # Deploy:        bunx wrangler deploy -c workers/cron/wrangler.toml
 # Set secret:    bunx wrangler secret put CRON_SECRET -c workers/cron/wrangler.toml
@@ -14,9 +14,10 @@ name = "docolin-cron"
 main = "index.ts"
 compatibility_date = "2026-05-17"
 
-# Every 15 minutes. Each job drains a bounded batch within the tick's budget
-# (e.g. embed-versions does up to 50 versions) and defers the rest to the next
-# tick; most ticks are no-ops once content is steady.
+# Each content job drains a bounded batch within the tick's budget (e.g.
+# embed-versions does up to 50 versions) and defers the rest to the next tick;
+# most ticks are no-ops once content is steady. The analytics jobs self-gate to
+# one tick an hour (see isAnalyticsTick), so this cadence is the content one.
 [triggers]
 crons = ["*/15 * * * *"]
 

@@ -5,12 +5,12 @@
   import { Button } from "$lib/components/ui/button";
   import Copy from "@lucide/svelte/icons/copy";
   import ArrowRight from "@lucide/svelte/icons/arrow-right";
+  import { writeClipboard } from "$lib/client/clipboard";
 
   let { endpoint }: { endpoint: string } = $props();
 
   function copyEndpoint(): void {
-    void navigator.clipboard
-      .writeText(endpoint)
+    void writeClipboard(endpoint)
       .then(() => {
         toast.success(m.mcp_landing_copied_toast());
       })
