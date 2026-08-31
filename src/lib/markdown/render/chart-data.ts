@@ -3,12 +3,14 @@
 // the DOM and calls this. Convention: the first column is the x-axis category, and
 // every remaining column is a series whose header cell is its label.
 
+import { chartSeriesColor } from "$lib/chart-colors";
+
 export interface ChartSeries {
   /** Stable data key (`s0`, `s1`, ...), independent of the header text. */
   key: string;
   /** Human label from the header cell. */
   label: string;
-  /** A token from the shared --chart-1..5 palette (cycles past five series). */
+  /** A deterministic, theme-aware categorical series color. */
   color: string;
 }
 
@@ -33,7 +35,7 @@ export function buildChartModel(headers: string[], rows: string[][]): ChartModel
   const series: ChartSeries[] = seriesLabels.map((label, index) => ({
     key: `s${String(index)}`,
     label,
-    color: `var(--chart-${String((index % 5) + 1)})`,
+    color: chartSeriesColor(index),
   }));
   const data = rows.map((cells) => {
     const row: Record<string, string | number> = { x: cells[0] ?? "" };

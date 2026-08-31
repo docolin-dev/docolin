@@ -1,16 +1,20 @@
 // Fires a callback once a page has been *actively read* for a threshold of time:
 // it accumulates only the time the tab is actually visible, pausing while the
-// reader is on another tab or has the window hidden. Used to decide when a doco
-// view counts toward the local setup profile (a real read, not a bounce/skim).
+// reader is on another tab or has the window hidden. What separates a real read
+// from a bounce or a skim.
+
+import { READ_THRESHOLD_MS } from "$lib/analytics/buckets";
 
 export interface DwellOptions {
-  /** Active-visible time required before firing. Defaults to 20s. */
+  /** Active-visible time required before firing. Defaults to the shared read threshold. */
   thresholdMs?: number;
   /** Called once, the moment accumulated active time crosses the threshold. */
   onThreshold: () => void;
+  /** Receives cumulative active-visible time while tracking and on cleanup. */
+  onProgress?: (activeMs: number) => void;
 }
 
-const DEFAULT_THRESHOLD_MS = 20_000;
+const DEFAULT_THRESHOLD_MS = READ_THRESHOLD_MS;
 const TICK_MS = 1_000;
 
 /**
@@ -37,21 +41,23 @@ export function trackDwell(options: DwellOptions): () => void {
     if (segmentStart !== null) {
       accumulatedMs += Date.now() - segmentStart;
       segmentStart = null;
+      options.onProgress?.(accumulatedMs);
     }
   };
 
   const cleanup = (): void => {
+    pause();
     document.removeEventListener("visibilitychange", onVisibilityChange);
     if (timer !== null) clearInterval(timer);
     timer = null;
   };
 
   const check = (): void => {
-    if (fired) return;
     const running = segmentStart !== null ? Date.now() - segmentStart : 0;
+    options.onProgress?.(accumulatedMs + running);
+    if (fired) return;
     if (accumulatedMs + running >= threshold) {
       fired = true;
-      cleanup();
       options.onThreshold();
     }
   };

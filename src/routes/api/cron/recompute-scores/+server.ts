@@ -5,6 +5,7 @@ import type { RequestHandler } from "./$types";
 import { db } from "$lib/server/db";
 import { stamps, versions } from "$lib/server/db/schema";
 import { recomputeVersionScore } from "$lib/verification/recompute";
+import { snapshotPangoHistory } from "$lib/server/analytics/pango-history";
 
 // Cron-triggered Pango Score recompute. The stamp write is a single insert and
 // never recomputes inline; this job picks up versions that need it and coalesces
@@ -56,13 +57,14 @@ export const POST: RequestHandler = async ({ request }) => {
   const versionIds = [...new Set([...dirty, ...unseeded].map((r) => r.versionId))];
 
   const startedAt = Date.now();
-  const summary = { processed: 0, deferred: 0 };
+  const summary = { processed: 0, historySnapshots: 0, deferred: 0 };
   for (const versionId of versionIds) {
     if (Date.now() - startedAt > TICK_BUDGET_MS) {
       summary.deferred = versionIds.length - summary.processed;
       break;
     }
     await recomputeVersionScore(versionId);
+    if (await snapshotPangoHistory(versionId)) summary.historySnapshots += 1;
     summary.processed += 1;
   }
 

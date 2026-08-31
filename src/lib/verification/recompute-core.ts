@@ -102,9 +102,9 @@ export function competenceWeightFromHistory(history: VoterHistoryRow[]): number 
 // one on the same version, so repeated stamping cannot multiply a voter's
 // weight) and keeps every anonymous stamp (no identity to dedupe on; correlated
 // anonymous bursts are handled by clustering instead).
-function dedupeLatestPerVoter(rows: StampRow[]): StampRow[] {
-  const latestByVoter = new Map<string, StampRow>();
-  const anonymous: StampRow[] = [];
+function dedupeLatestPerVoter<T extends EffectiveStampRow>(rows: T[]): T[] {
+  const latestByVoter = new Map<string, T>();
+  const anonymous: T[] = [];
   for (const row of rows) {
     if (row.voterUserId === null) {
       anonymous.push(row);
@@ -116,6 +116,32 @@ function dedupeLatestPerVoter(rows: StampRow[]): StampRow[] {
     }
   }
   return [...latestByVoter.values(), ...anonymous];
+}
+
+/** The fields needed to reduce the append-only ledger to the stamps that are
+ * currently in force. Kept deliberately smaller than `StampRow` so public
+ * statistics can reuse the exact scoring semantics without manufacturing
+ * scoring-only fields. */
+export interface EffectiveStampRow {
+  id: string;
+  voterUserId: string | null;
+  createdAt: Date;
+  retractsStampId: string | null;
+}
+
+/**
+ * Reduces one version's append-only ledger to its current evidence: the latest
+ * action from each signed-in voter, every anonymous action, no retraction rows,
+ * and no targets cancelled by a retraction. This is the shared definition used
+ * by both Pango scoring and the public verification breakdown.
+ */
+export function effectiveStampRows<T extends EffectiveStampRow>(rows: T[]): T[] {
+  const retractedTargets = new Set(
+    rows.map((row) => row.retractsStampId).filter((id): id is string => id !== null),
+  );
+  return dedupeLatestPerVoter(rows).filter(
+    (row) => row.retractsStampId === null && !retractedTargets.has(row.id),
+  );
 }
 
 // A stamp's cluster: an explicitly-assigned detector cluster wins; otherwise
@@ -187,12 +213,7 @@ export function summarizeStamps(
   //    dropped it).
   //  - anonymous: no voter to dedupe on, so the retraction names the exact
   //    stamp it undoes; both that target and the retraction row are removed.
-  const retractedTargets = new Set(
-    rows.map((row) => row.retractsStampId).filter((id): id is string => id !== null),
-  );
-  const kept = dedupeLatestPerVoter(rows).filter(
-    (row) => row.retractsStampId === null && !retractedTargets.has(row.id),
-  );
+  const kept = effectiveStampRows(rows);
   const scoringStamps = kept.map((row) => toScoringStamp(row, now, competenceByVoter));
   const clusterRho = buildClusterRho(kept);
 

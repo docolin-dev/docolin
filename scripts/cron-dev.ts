@@ -4,7 +4,9 @@
 //   bun run cron:sync        -> /api/cron/sync
 //   bun run cron:recompute   -> /api/cron/recompute-scores
 //   bun run cron:embed       -> /api/cron/embed-versions
-//   bun run cron:all         -> all three in order
+//   bun run cron:rollup      -> /api/cron/rollup-stats
+//   bun run cron:export      -> /api/cron/export-analytics
+//   bun run cron:all         -> sync, recompute and embed (not the analytics jobs)
 //
 // Reads CRON_SECRET from .env (the same value the dev server authenticates
 // against) and targets http://localhost:5173 unless DOCOLIN_BASE_URL is set.
@@ -14,7 +16,13 @@
 // sync and recompute-scores run fine against `vite dev`.
 import "dotenv/config";
 
-const VALID_JOBS = ["sync", "recompute-scores", "embed-versions"] as const;
+const VALID_JOBS = [
+  "sync",
+  "recompute-scores",
+  "embed-versions",
+  "rollup-stats",
+  "export-analytics",
+] as const;
 type Job = (typeof VALID_JOBS)[number];
 
 const arg = process.argv[2];

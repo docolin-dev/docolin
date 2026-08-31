@@ -1,6 +1,8 @@
 import { error } from "@sveltejs/kit";
 import type { RequestHandler } from "./$types";
 import { getDocoContent, buildDocoMarkdown } from "$lib/server/doco-content";
+import { DOCO_META_HEADER, serializeDocoMeta } from "$lib/analytics/meta";
+import { publicRequestOrigin } from "$lib/site";
 
 // Raw markdown for a doco. `/raw/{org}/{project}/{path}` serves the latest
 // version's body + an attribution footer as text/markdown; `@{sha-or-number}`
@@ -18,6 +20,11 @@ export const GET: RequestHandler = async ({ params, url, setHeaders }) => {
   setHeaders({
     "content-type": "text/markdown; charset=utf-8",
     "cache-control": content.isLatestRequest ? CACHE_LATEST : CACHE_VERSIONED,
+    [DOCO_META_HEADER]: serializeDocoMeta({
+      docoId: content.docoId,
+      versionId: content.versionId,
+      projectId: content.projectId,
+    }),
   });
-  return new Response(buildDocoMarkdown(content, url.origin));
+  return new Response(buildDocoMarkdown(content, publicRequestOrigin(url)));
 };

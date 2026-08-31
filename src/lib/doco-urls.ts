@@ -44,6 +44,25 @@ export function rebuildPathInSource(urlPath: string, subpath: string | null): st
   return `${base}.md`;
 }
 
+/**
+ * The path segments of a doco or project reference, however it was written.
+ *
+ * A full URL from any host and a bare path reduce to the same list, because an id handed to the
+ * MCP tools came out of an earlier result and may be either. Something shaped like a URL but not
+ * parseable answers with no segments, so a caller reports it the way it reports any other
+ * unusable reference instead of throwing.
+ */
+export function idPathSegments(id: string): string[] {
+  const trimmed = id.trim();
+  const path =
+    trimmed.startsWith("http://") || trimmed.startsWith("https://")
+      ? URL.canParse(trimmed)
+        ? new URL(trimmed).pathname
+        : ""
+      : trimmed;
+  return path.split("/").filter((segment) => segment.length > 0);
+}
+
 /** A specific version selected by a URL @-suffix. */
 export type VersionRef =
   | { kind: "number"; value: number }

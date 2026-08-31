@@ -4,6 +4,7 @@
   // chart. We don't wrap LayerChart; we compose it with the shadcn Chart helpers,
   // matching the upstream pattern so future LayerChart upgrades stay drop-in.
   import { AreaChart, BarChart, LineChart, PieChart } from "layerchart";
+  import { chartBarRadiusPx, chartSeriesColor } from "$lib/chart-colors";
   import * as Chart from "$lib/components/ui/chart/index.js";
   import { slugify } from "$lib/slug";
   import type { ChartSeries } from "$lib/markdown/render/chart-data";
@@ -50,7 +51,7 @@
     data.map((row, index) => ({
       name: String(row.x),
       value: Number(row[series[0]?.key ?? "s0"]) || 0,
-      color: `var(--chart-${String((index % 5) + 1)})`,
+      color: chartSeriesColor(index),
     })),
   );
   const pieConfig = $derived(
@@ -160,6 +161,7 @@
           padding={horizontalPadding}
           seriesLayout={stacked ? "stack" : "group"}
           series={chartSeries}
+          props={{ bars: { radius: chartBarRadiusPx() } }}
           {legend}
         >
           {#snippet tooltip()}
@@ -178,6 +180,7 @@
           axis="x"
           seriesLayout={stacked ? "stack" : "group"}
           series={chartSeries}
+          props={{ bars: { radius: chartBarRadiusPx() } }}
           {legend}
         >
           {#snippet tooltip()}

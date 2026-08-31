@@ -1,0 +1,36 @@
+# Thin analytics edge Worker. Every request except the two beacon endpoints, which it answers
+# itself, is proxied to the app Worker through SSR_ORIGIN below.
+#
+# This file declares no route: the reader-facing hostname is attached in the Cloudflare dashboard.
+#
+# The invariant, which the repo cannot enforce: the reader-facing hostname belongs to THIS Worker,
+# and the app Worker answers only on SSR_ORIGIN. A Cloudflare custom domain belongs to exactly one
+# Worker, and the root wrangler.toml is authoritative for the app's routes, so the app must not list
+# the reader-facing hostname. While it does, a git-connected app deploy takes the hostname back and
+# every unique-reader register stops being written, which no later run can recompute.
+#
+# ANALYTICS_SECRET_<year> must exist here before the hostname does, or the window between them
+# records reads with no readers.
+
+name = "docolin-edge"
+main = "index.ts"
+compatibility_date = "2026-05-17"
+
+[vars]
+SSR_ORIGIN = "https://ssr.docolin.com"
+
+# Provision the current UTC year's HLL key as a Worker secret before attaching
+# the hostname, for example:
+# bunx wrangler secret put ANALYTICS_SECRET_YYYY -c workers/edge/wrangler.toml
+
+[[analytics_engine_datasets]]
+binding = "EVENTS"
+dataset = "docolin_events"
+
+[[analytics_engine_datasets]]
+binding = "UNIQUES"
+dataset = "docolin_uniques"
+
+[observability.logs]
+enabled = true
+invocation_logs = true

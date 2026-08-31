@@ -11,8 +11,8 @@ describe("buildChartModel", () => {
       ],
     );
     expect(model.series).toEqual([
-      { key: "s0", label: "Desktop", color: "var(--chart-1)" },
-      { key: "s1", label: "Mobile", color: "var(--chart-2)" },
+      { key: "s0", label: "Desktop", color: "var(--chart-series-1)" },
+      { key: "s1", label: "Mobile", color: "var(--chart-series-2)" },
     ]);
     expect(model.data).toEqual([
       { x: "Jan", s0: 186, s1: 80 },
@@ -34,15 +34,18 @@ describe("buildChartModel", () => {
     ]);
   });
 
-  it("cycles the five-color palette once there are more than five series", () => {
-    const model = buildChartModel(["X", "a", "b", "c", "d", "e", "f"], []);
+  it("derives additional colors instead of cycling after eight series", () => {
+    const model = buildChartModel(["X", "a", "b", "c", "d", "e", "f", "g", "h", "i"], []);
     expect(model.series.map((member) => member.color)).toEqual([
-      "var(--chart-1)",
-      "var(--chart-2)",
-      "var(--chart-3)",
-      "var(--chart-4)",
-      "var(--chart-5)",
-      "var(--chart-1)",
+      "var(--chart-series-1)",
+      "var(--chart-series-2)",
+      "var(--chart-series-3)",
+      "var(--chart-series-4)",
+      "var(--chart-series-5)",
+      "var(--chart-series-6)",
+      "var(--chart-series-7)",
+      "var(--chart-series-8)",
+      "color-mix(in oklch, var(--chart-series-1) 84.746%, var(--chart-series-mix))",
     ]);
   });
 });

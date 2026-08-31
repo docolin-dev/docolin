@@ -14,6 +14,8 @@ sitemap:
         url: ./soft-links.md
       - title: Verification and the Pango score
         url: ./verification.md
+      - title: Analytics
+        url: ./analytics.md
       - title: Attribution
         url: ./attribution.md
       - title: Privacy by design

@@ -6,6 +6,7 @@ import { gitSources, orgs, projects } from "$lib/server/db/schema";
 import { deleteProject, renameProject } from "$lib/server/org-admin";
 import { purgeCacheEverything } from "$lib/sync/cache-purge";
 import { LIMITS, isRequestBodyTooLarge } from "$lib/limits";
+import { publicRequestOrigin } from "$lib/site";
 import { localizeHref } from "$paraglide/runtime";
 
 // Project settings: rename and delete. Org-admin only (same authority model
@@ -102,7 +103,9 @@ export const load: PageServerLoad = async ({ params, locals, setHeaders, url }) 
     .where(eq(gitSources.projectId, ctx.projectId))
     .limit(1);
   const webhook =
-    sourceRows.length === 0 ? null : buildWebhookInfo(sourceRows[0], ctx.projectId, url.origin);
+    sourceRows.length === 0
+      ? null
+      : buildWebhookInfo(sourceRows[0], ctx.projectId, publicRequestOrigin(url));
 
   return {
     project: { slug: ctx.projectSlug, displayName: ctx.projectDisplayName },

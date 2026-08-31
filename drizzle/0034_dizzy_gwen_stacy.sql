@@ -1,0 +1,1 @@
+ALTER TABLE "versions" ADD COLUMN "tab_labels" text[] DEFAULT ARRAY[]::text[] NOT NULL;

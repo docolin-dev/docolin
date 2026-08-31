@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { canonicalLocaleTag } from "$lib/locale-tag";
 import { isLinkShaped } from "./link";
 import { parseTimeEstimate } from "./time-estimate";
 import { sitemapSchema } from "./sitemap-schema";
@@ -7,7 +8,12 @@ import { sitemapSchema } from "./sitemap-schema";
 // (handle → userId) and normalization (time_estimate → min/max minutes) live
 // in the parser; this file only enforces structure.
 //
-// Mirrors docs/frontmatter-format.md. When that doc changes, this changes.
+// The authored shape is documented in docs/authoring/frontmatter.md.
+//
+// Messages written here do not echo the offending value, which is author-controlled and
+// unbounded. That is a courtesy, not the guarantee: zod's own unrecognized-key message quotes the
+// key whatever this file does, so the length bound that actually holds is `boundedIssueMessage`
+// in ./parse.ts, where every issue is recorded.
 
 // ---------- kind path ----------
 
@@ -64,11 +70,12 @@ const kindPath = z.string().superRefine((value, ctx) => {
     });
     return;
   }
-  for (const segment of segments) {
+  for (const [index, segment] of segments.entries()) {
     if (!isValidKindSegment(segment)) {
+      // The position, not the segment: it names the offending part without echoing it.
       ctx.addIssue({
         code: "custom",
-        message: `segment "${segment}" must be lowercase letters, digits, underscores, or hyphens`,
+        message: `kind segment ${String(index + 1)} must be lowercase letters, digits, underscores, or hyphens`,
       });
       return;
     }
@@ -118,6 +125,20 @@ const timeEstimateField = z.string().refine((v) => parseTimeEstimate(v) !== null
   message: 'must be a duration like "15m", "1h30m", or "30m-1h"',
 });
 
+/** A language tag, stored canonicalized ("EN-us" becomes "en-US") so one language is stored one way. */
+const languageField = z.string().transform((value, ctx) => {
+  const canonical = canonicalLocaleTag(value);
+  if (canonical.length === 0) {
+    ctx.addIssue({
+      code: "custom",
+      message:
+        'must be a language tag docolin can canonicalize, like "en", "de", "pt-BR" or "zh-Hans-CN". Use the modern subtag: "yue", not "zh-yue"',
+    });
+    return z.NEVER;
+  }
+  return canonical;
+});
+
 // ---------- docolin namespaced block ----------
 
 const docolinBlock = z
@@ -126,7 +147,9 @@ const docolinBlock = z
     kind: kindPath,
     type: z.enum(["tutorial", "how-to", "reference", "explanation"]),
     applies_to: z.array(z.string()).default([]),
-    language: z.string().default("en"),
+    // prefault, not default: zod 4 skips the transform for a `default` value, so the fallback
+    // would bypass canonicalization if it ever stopped being already-canonical.
+    language: languageField.prefault("en"),
     difficulty: z.enum(["beginner", "intermediate", "advanced", "expert"]).optional(),
     time_estimate: timeEstimateField.optional(),
     status: z.enum(["draft", "stable", "needs-update", "deprecated"]).default("stable"),

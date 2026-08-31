@@ -3,6 +3,8 @@
 // is server-rendered HTML, so there is no per-button component). Call once on
 // mount; the returned function detaches it. Tiny, and the only client JS the read
 // path needs besides line selection.
+import { recordDocoAnalytics } from "$lib/client/analytics";
+import { writeClipboard } from "$lib/client/clipboard";
 
 // Lines are block-level with the inter-line newlines dropped at render, so rejoin
 // them with "\n". Line numbers, when shown, are CSS counters (not in textContent),
@@ -23,8 +25,9 @@ export function setupCodeCopy(): () => void {
     const block = button.closest(".code-block");
     const pre = block?.querySelector("pre") ?? null;
     if (!(block instanceof HTMLElement) || pre === null) return;
-    void navigator.clipboard.writeText(copyText(pre)).then(
+    void writeClipboard(copyText(pre)).then(
       () => {
+        recordDocoAnalytics({ event: "code_copy" });
         block.setAttribute("data-copied", "");
         window.setTimeout(() => {
           block.removeAttribute("data-copied");

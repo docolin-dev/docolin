@@ -7,6 +7,7 @@
   import Copy from "@lucide/svelte/icons/copy";
   import Check from "@lucide/svelte/icons/check";
   import { LIMITS } from "$lib/limits";
+  import { writeClipboard } from "$lib/client/clipboard";
   import type { PageProps } from "./$types";
 
   let { data, form }: PageProps = $props();
@@ -38,7 +39,7 @@
     // Best-effort: clipboard can reject (permissions / insecure context); leave
     // the value on screen so it can be copied by hand.
     try {
-      await navigator.clipboard.writeText(text);
+      await writeClipboard(text);
       copied = key;
       setTimeout(() => {
         if (copied === key) copied = null;

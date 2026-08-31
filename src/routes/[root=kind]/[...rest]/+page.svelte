@@ -10,9 +10,10 @@
   import SetupBanner from "$lib/components/search/SetupBanner.svelte";
   import { buildKindTree, findKindNode, labelForSegment } from "$lib/components/search/kind-tree";
   import { ldJsonScript } from "$lib/ld-json";
-  import { SITE_URL } from "$lib/site";
+  import { publicRequestHref, publicRequestOrigin, SITE_URL } from "$lib/site";
   import type { SearchResult, SearchResponse } from "$lib/components/search/types";
   import { getInferredSetup, getTuned, setTuned, clearSetup } from "$lib/client/setup-profile";
+  import { recordAnalytics } from "$lib/client/analytics";
   import type { PageProps } from "./$types";
 
   // A kind path renders all docos under it, default-ranked from SSR (indexable),
@@ -26,6 +27,7 @@
   const segments = $derived(data.segments);
   const heading = $derived(labelForSegment(segments[segments.length - 1]));
   const locale = $derived(getLocale());
+  const canonicalHref = $derived(publicRequestHref(page.url));
 
   // ltree (dotted/underscored) -> display path (slashed/hyphenated). Inlined to
   // keep the server schema helpers out of the client bundle.
@@ -142,14 +144,14 @@
     "@type": "CollectionPage",
     name: heading,
     description: metaDescription,
-    url: page.url.href,
+    url: canonicalHref,
     mainEntity: {
       "@type": "ItemList",
       numberOfItems: total,
       itemListElement: data.results.map((result, i) => ({
         "@type": "ListItem",
         position: i + 1,
-        url: new URL(result.href, page.url.origin).href,
+        url: new URL(result.href, publicRequestOrigin(page.url)).href,
         name: result.title,
       })),
     },
@@ -185,7 +187,7 @@
   <meta property="og:title" content={`${heading} · docolin`} />
   <meta property="og:description" content={metaDescription} />
   <meta property="og:type" content="website" />
-  <meta property="og:url" content={page.url.href} />
+  <meta property="og:url" content={canonicalHref} />
   <meta property="og:locale" content={locale} />
   <!-- eslint-disable-next-line svelte/no-at-html-tags -->
   {@html jsonLdHtml}
@@ -260,7 +262,18 @@
         </p>
         <div class="flex flex-col gap-4">
           {#each results as result (result.href)}
-            <SearchResultCard {result} setupTags={tuned ? setupTags : []} {locale} />
+            <SearchResultCard
+              {result}
+              setupTags={tuned ? setupTags : []}
+              {locale}
+              onOpen={() => {
+                recordAnalytics({
+                  event: "kind_click",
+                  docoId: result.docoId,
+                  bucket: data.kindDisplay,
+                });
+              }}
+            />
           {/each}
         </div>
 

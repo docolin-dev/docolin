@@ -22,6 +22,7 @@
     type LineTokens,
   } from "$lib/markdown/diff-engine";
   import { diffLineKey, type DiffSide } from "$lib/markdown/diff-select";
+  import { writeClipboard } from "$lib/client/clipboard";
 
   interface Props {
     beforeLines: LineTokens[];
@@ -358,7 +359,7 @@
   // Copy the before / after version. Uses the original props (not the swap-aware
   // `sides`), so "before" always means the before code regardless of the swap toggle.
   function copy(lines: LineTokens[]): void {
-    void navigator.clipboard.writeText(lines.map((line) => line.text).join("\n")).then(
+    void writeClipboard(lines.map((line) => line.text).join("\n")).then(
       () => undefined,
       () => undefined,
     );

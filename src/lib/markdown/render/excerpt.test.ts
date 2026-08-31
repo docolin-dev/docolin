@@ -13,6 +13,18 @@ describe("extractExcerpt", () => {
     );
   });
 
+  it("reads math the way the page renders it", () => {
+    // The excerpt shares the renderer's parse phase, so `$` delimits math here exactly as it
+    // does on the page. Changing this changes the meta description of every affected doco, and
+    // those are baked into cached HTML, so it needs a RENDERER_VERSION bump.
+    expect(extractExcerpt("Plans cost $5 today and $10 tomorrow.")).toBe(
+      "Plans cost 5 today and 10 tomorrow.",
+    );
+    expect(extractExcerpt("$$\nE = mc^2\n$$\n\nThe mass-energy relation.")).toBe(
+      "The mass-energy relation.",
+    );
+  });
+
   it("skips a leading heading and reads the first prose paragraph", () => {
     expect(extractExcerpt("# Install the driver\n\nRun the installer, then reboot.")).toBe(
       "Run the installer, then reboot.",

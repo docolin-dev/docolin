@@ -1,6 +1,7 @@
 import { fail } from "@sveltejs/kit";
 import type { Actions, PageServerLoad } from "./$types";
 import { createMcpToken, listMcpTokens, revokeMcpToken } from "$lib/server/mcp-tokens";
+import { publicRequestOrigin } from "$lib/site";
 
 // Personal MCP token management. Per-user and secret-bearing (a freshly minted
 // token is shown once), so always no-store; never an edge-cached shell.
@@ -9,7 +10,7 @@ export const load: PageServerLoad = async ({ locals, url, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
   const user = locals.dbUser;
   return {
-    endpoint: `${url.origin}/api/mcp`,
+    endpoint: `${publicRequestOrigin(url)}/api/mcp`,
     tokens: user ? await listMcpTokens(user.id) : [],
   };
 };

@@ -38,6 +38,47 @@ export default ts.config(
     },
   },
   {
+    // Bundled into the Cloudflare Workers under workers/, which esbuild builds without
+    // SvelteKit's resolver. Server-only code belongs in src/lib/server/.
+    files: ["src/lib/analytics/**/*.ts", "src/lib/locale-tag.ts", "workers/**/*.ts"],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              // Bare prefixes only: the matcher is gitignore-style, so "$lib" already covers
+              // every path under it.
+              group: ["$lib", "$app", "$env", "$paraglide", "$service-worker"],
+              // A type-only import is erased before the bundler sees it, so it cannot break a build.
+              allowTypeImports: true,
+              message:
+                "This file is bundled into a Worker, which resolves no SvelteKit aliases. Import by relative path, or move the module under src/lib/server/.",
+            },
+          ],
+        },
+      ],
+      // no-restricted-imports only visits static import/export declarations, so a dynamic
+      // import of an alias would slip past it and fail at deploy instead. Both a string and a
+      // template literal, since the specifier can be written either way.
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "ImportExpression > Literal.source[value=/^\\$(lib|app|env|paraglide|service-worker)($|\\/)/]",
+          message:
+            "This file is bundled into a Worker, which resolves no SvelteKit aliases. Import by relative path, or move the module under src/lib/server/.",
+        },
+        {
+          selector:
+            "ImportExpression > TemplateLiteral.source > TemplateElement:first-child[value.raw=/^\\$(lib|app|env|paraglide|service-worker)($|\\/)/]",
+          message:
+            "This file is bundled into a Worker, which resolves no SvelteKit aliases. Import by relative path, or move the module under src/lib/server/.",
+        },
+      ],
+    },
+  },
+  {
     files: ["**/*.svelte", "**/*.svelte.ts"],
     languageOptions: {
       parser: svelteParser,
@@ -85,6 +126,17 @@ export default ts.config(
     extends: [ts.configs.disableTypeChecked],
   },
   {
+    // Standalone workers have CF Workers globals and do not share the app's tsconfig project,
+    // so the type-aware rules cannot run on them.
+    files: ["workers/**/*.ts"],
+    languageOptions: {
+      parserOptions: {
+        projectService: false,
+      },
+    },
+    extends: [ts.configs.disableTypeChecked],
+  },
+  {
     ignores: [
       ".svelte-kit/",
       "build/",
@@ -99,10 +151,6 @@ export default ts.config(
       "src/lib/components/ui/chart/",
       "tmp/",
       "scripts/",
-      // Standalone workers (cron, etc.) have their own runtime context
-      // (CF Workers globals like ScheduledEvent) and don't share the main
-      // app's tsconfig project. Deployed via `wrangler deploy` separately.
-      "workers/",
     ],
   },
 );

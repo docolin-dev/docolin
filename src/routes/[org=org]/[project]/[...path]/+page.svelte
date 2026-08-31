@@ -1,14 +1,30 @@
 <script lang="ts">
+  import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { localizeHref } from "$paraglide/runtime";
   import { SITE_URL } from "$lib/site";
   import { ldJsonScript } from "$lib/ld-json";
   import { labelForSegment } from "$lib/components/search/kind-tree";
   import DocoView from "$lib/components/doco/DocoView.svelte";
+  import { recordDocoNavigation } from "$lib/client/analytics";
   import type { PageProps } from "./$types";
 
   let { data }: PageProps = $props();
   const doco = $derived(data.doco);
+
+  // The edge counts the initial HTML response. Client navigation is recorded
+  // only after SvelteKit commits the destination, so hover-preloaded data never
+  // becomes a page request.
+  afterNavigate(({ from, to }) => {
+    if (from === null || to === null || from.url.pathname === to.url.pathname || data.playground) {
+      return;
+    }
+    recordDocoNavigation({
+      docoId: doco.id,
+      versionId: doco.versionId,
+      projectId: data.project.id,
+    });
+  });
 
   // Example-sandbox docos (kind under `example/`) are served at their URL but
   // kept out of search engines, mirroring their exclusion from on-site search

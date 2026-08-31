@@ -1,10 +1,36 @@
 import { describe, it, expect } from "bun:test";
 import {
+  idPathSegments,
   pathFromSourcePath,
   stripDocExtension,
   rebuildPathInSource,
   parseVersionRef,
 } from "./doco-urls";
+
+describe("idPathSegments", () => {
+  it("reduces a URL and a bare path to the same segments", () => {
+    const expected = ["acme", "docs", "guides", "install"];
+    expect(idPathSegments("https://docolin.com/acme/docs/guides/install")).toEqual(expected);
+    expect(idPathSegments("http://localhost:5173/acme/docs/guides/install")).toEqual(expected);
+    expect(idPathSegments("/acme/docs/guides/install")).toEqual(expected);
+    expect(idPathSegments("  acme/docs/guides/install  ")).toEqual(expected);
+  });
+
+  it("answers with nothing for a reference shaped like a URL it cannot parse", () => {
+    // The MCP tools turn an empty list into "expected a doco id/url from a prior result". Letting
+    // the URL constructor throw here would instead take down the whole tool call.
+    expect(idPathSegments("https://")).toEqual([]);
+    expect(idPathSegments("http://[")).toEqual([]);
+  });
+
+  it("drops empty segments rather than counting them", () => {
+    // Callers gate on segment count, so a doubled or trailing slash must not pass a reference
+    // that is short of its parts, nor fail one that has them.
+    expect(idPathSegments("/acme//docs/")).toEqual(["acme", "docs"]);
+    expect(idPathSegments("/")).toEqual([]);
+    expect(idPathSegments("")).toEqual([]);
+  });
+});
 
 describe("stripDocExtension", () => {
   it("drops .md and .mdx, case-insensitive", () => {

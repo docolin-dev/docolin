@@ -25,11 +25,19 @@
   import ReportDialog from "$lib/components/moderation/ReportDialog.svelte";
   import RequestDeletionDialog from "$lib/components/moderation/RequestDeletionDialog.svelte";
   import PangoScoreRail from "$lib/components/doco/PangoScoreRail.svelte";
+  import DocoStatsRail from "$lib/components/doco/DocoStatsRail.svelte";
   import MobileDocoBar from "$lib/components/doco/MobileDocoBar.svelte";
   import StampPrompt from "$lib/components/doco/StampPrompt.svelte";
   import { commandPalette } from "$lib/client/command-palette.svelte";
   import { forgeEditUrl, forgeName, forgeSourceUrl } from "$lib/git/edit-url";
   import { trackDwell } from "$lib/client/track-dwell";
+  import {
+    recordDocoAnalytics,
+    startDocoAnalytics,
+    updateAnalyticsReadTime,
+    updateAnalyticsScroll,
+  } from "$lib/client/analytics";
+  import { writeClipboard } from "$lib/client/clipboard";
   import { recordSetup } from "$lib/client/setup-profile";
   import { session } from "$lib/client/session.svelte";
   import { toast } from "svelte-sonner";
@@ -72,17 +80,22 @@
   const discussionsHref = $derived(
     localizeHref(`/${data.org.slug}/${data.project.slug}/${doco.pathFromProjectRoot}/discussions`),
   );
+  const statsHref = $derived(
+    localizeHref(`/stats/${data.org.slug}/${data.project.slug}/${doco.pathFromProjectRoot}`),
+  );
 
   // Moderation actions menu (signed-in only). Reporting is open to any signed-in
   // user; "request deletion" of this version is moderator-only, gated by a
   // per-doco capabilities fetch (the viewer HTML is cached and reader-agnostic).
   const signedIn = $derived(session.value.dbUser !== null);
+  // The dev playground and the local preview have no DB row behind them, so neither may report
+  // analytics or call a doco-id-keyed endpoint.
+  const isLiveDoco = $derived(!data.playground && !preview);
   let canModerate = $state(false);
   let capsForDocoId = "";
   $effect(() => {
     const id = doco.id;
-    // The dev playground has no DB row behind it; never hit a doco-id-keyed endpoint.
-    if (data.playground || preview) return;
+    if (!isLiveDoco) return;
     if (!session.loaded || session.value.dbUser === null || capsForDocoId === id) return;
     capsForDocoId = id;
     canModerate = false;
@@ -101,43 +114,50 @@
   // public data hydrates client-side, so a stamp/recompute never needs a page
   // purge. Re-runs on version change so navigation refreshes it.
   let liveScore = $state<number | null>(null);
-  let liveCount = $state(0);
-  let liveConfirmed = $state<string | null>(null);
   $effect(() => {
     liveScore = doco.pangoScore;
-    liveCount = doco.verifiedCount;
-    liveConfirmed = doco.lastConfirmedAt;
-    if (data.playground || preview) return;
+    if (!isLiveDoco) return;
     const versionId = doco.versionId;
     void (async () => {
       const res = await fetch(`/api/versions/${versionId}/pango-score`, {
         credentials: "same-origin",
       });
       if (!res.ok || doco.versionId !== versionId) return;
-      const fresh = (await res.json()) as {
-        score: number | null;
-        verifiedCount: number;
-        lastConfirmedAt: string | null;
-      };
+      const fresh = (await res.json()) as { score: number | null };
       liveScore = fresh.score;
-      liveCount = fresh.verifiedCount;
-      liveConfirmed = fresh.lastConfirmedAt;
     })();
   });
 
-  // Once this doco has been actively read past the dwell threshold, fold its
-  // applies_to tags into the reader's local setup profile, so search can softly
-  // tune to their setup. Local-only (see setup-profile); re-arms per version so
-  // each genuine read counts. The playground has no real applies_to to learn from.
+  // Open the analytics context for the served doco and version, so the reader-action beacons
+  // fired below attribute to the right version. Re-arms per version (a client-side navigation
+  // to another doco/version starts a fresh context); playground and preview never report.
+  $effect(() => {
+    const docoId = doco.id;
+    const versionId = doco.versionId;
+    if (!isLiveDoco) return;
+    return startDocoAnalytics(docoId, versionId);
+  });
+
+  // Once this doco has been actively read past the dwell threshold, fold its applies_to tags
+  // into the reader's local setup profile, so search can softly tune to their setup. Local-only
+  // (see setup-profile); re-arms per version so each genuine read counts.
   $effect(() => {
     const tags = doco.appliesTo;
+    // Captured, not read inside the callback: this tracker's teardown reports its total after the
+    // reader has already moved on, so it has to name the doco it measured rather than whichever
+    // one is current by then.
+    const measuredDocoId = doco.id;
     // Reading versionId re-arms the timer when the reader navigates on to another
     // doco or version without a full page load.
     void doco.versionId;
-    if (data.playground || preview || tags.length === 0) return;
+    if (!isLiveDoco) return;
     return trackDwell({
       onThreshold: () => {
-        recordSetup(tags);
+        if (tags.length > 0) recordSetup(tags);
+        recordDocoAnalytics({ event: "read" });
+      },
+      onProgress: (activeMs) => {
+        updateAnalyticsReadTime(measuredDocoId, activeMs);
       },
     });
   });
@@ -419,9 +439,6 @@
   });
 
   onMount(() => {
-    scrollY = window.scrollY;
-    viewportHeight = window.innerHeight;
-    docHeight = document.documentElement.scrollHeight;
     const onScroll = (): void => {
       scrollY = window.scrollY;
       docHeight = document.documentElement.scrollHeight;
@@ -441,17 +458,55 @@
     };
   });
 
+  // Which doco and version the three measurements above describe. Plain `let`s, so reading them
+  // here does not make this effect depend on its own writes.
+  let measuredDocoId = "";
+  let measuredVersionId = "";
+
+  // A client-side navigation swaps the doco without remounting, so the listeners still hold the
+  // previous page's height and offset until the reader scrolls. Re-measure the moment the doco or
+  // version changes, so no reader of these three ever pairs one doco's identity with another's
+  // geometry.
+  $effect(() => {
+    const isSwap =
+      measuredDocoId.length > 0 &&
+      (measuredDocoId !== doco.id || measuredVersionId !== doco.versionId);
+    measuredDocoId = doco.id;
+    measuredVersionId = doco.versionId;
+    viewportHeight = window.innerHeight;
+    docHeight = document.documentElement.scrollHeight;
+    // Only a swap resets the offset, and to 0 rather than to `window.scrollY`, which SvelteKit
+    // may not have reset yet: depth is a running maximum, so under-reporting corrects itself on
+    // the first scroll event while over-reporting would stick for the visit. The first run must
+    // NOT reset: a reload restores the reader's position before hydration and a `#hash` scrolls
+    // during parse, neither followed by a scroll event, so zeroing there parks the navbar, the
+    // hairline and the TOC minimap at the top of a page the reader is at the bottom of.
+    scrollY = isSwap ? 0 : window.scrollY;
+  });
+
   // Navbar floats translucent over scrolled content; at the very bottom of
   // the doc the blur becomes pointless (and visually distracting), so we
   // switch it to a solid background. 8px tolerance covers sub-pixel rounding.
   const atBottom = $derived(scrollY + viewportHeight >= docHeight - 8);
 
-  // Reading progress 0..1, drives the mobile bottom bar's hairline. Reuses the
-  // scroll metrics already tracked for atBottom, so no extra listeners.
+  // How far the reader has scrolled, 0..1, for the mobile bottom bar's hairline. Reuses the
+  // scroll metrics already tracked for atBottom, so no extra listeners. A page with nothing to
+  // scroll sits at 0: the bar measures travel, and there is none.
   const readingProgress = $derived.by(() => {
     const scrollable = docHeight - viewportHeight;
     if (scrollable <= 0) return 0;
     return Math.max(0, Math.min(1, scrollY / scrollable));
+  });
+
+  // How much of the doco the reader has actually seen, which is a different question from the
+  // progress hairline. A doco shorter than the viewport is read in full without scrolling, so
+  // reporting the hairline's 0 would file every short reference under the lowest depth band.
+  $effect(() => {
+    if (!isLiveDoco) return;
+    // Keyed on the doco the GEOMETRY describes, not the one being rendered, so a stale height is
+    // never filed against a new doco. `updateAnalyticsScroll` drops an id that is not the open
+    // context, which covers the empty first value.
+    updateAnalyticsScroll(measuredDocoId, docHeight - viewportHeight <= 0 ? 1 : readingProgress);
   });
 
   // Re-measure when TOC layout shifts (sections expand/collapse).
@@ -577,8 +632,7 @@
       if (!(event.target instanceof Element)) return;
       const anchor = event.target.closest(".heading-anchor");
       if (!(anchor instanceof HTMLAnchorElement)) return;
-      void navigator.clipboard
-        .writeText(anchor.href)
+      void writeClipboard(anchor.href)
         .then(() => {
           toast.success(m.doco_heading_copied());
         })
@@ -649,7 +703,8 @@
     // otherwise fetch now and accept the network round-trip.
     try {
       const markdown = rawMarkdown ?? (await loadRawMarkdown());
-      await navigator.clipboard.writeText(markdown);
+      await writeClipboard(markdown);
+      recordDocoAnalytics({ event: "markdown_copy" });
       copiedMarkdown = true;
       setTimeout(() => {
         copiedMarkdown = false;
@@ -766,7 +821,15 @@
                 {#if editHref}
                   <DropdownMenu.Item class="sm:hidden">
                     {#snippet child({ props })}
-                      <a {...props} href={editHref} target="_blank" rel="noopener">
+                      <a
+                        {...props}
+                        href={editHref}
+                        target="_blank"
+                        rel="noopener"
+                        onclick={() => {
+                          recordDocoAnalytics({ event: "page_edit" });
+                        }}
+                      >
                         <Pencil class="size-4" />
                         {m.doco_edit_on_github()}
                       </a>
@@ -778,7 +841,15 @@
                      to the version when the URL carries an @ref. -->
                 <DropdownMenu.Item>
                   {#snippet child({ props })}
-                    <a {...props} href={rawHref} target="_blank" rel="noopener">
+                    <a
+                      {...props}
+                      href={rawHref}
+                      target="_blank"
+                      rel="noopener"
+                      onclick={() => {
+                        recordDocoAnalytics({ event: "raw_view" });
+                      }}
+                    >
                       <FileCode class="size-4" />
                       {m.doco_view_raw()}
                     </a>
@@ -787,7 +858,15 @@
                 {#if sourceHref}
                   <DropdownMenu.Item>
                     {#snippet child({ props })}
-                      <a {...props} href={sourceHref} target="_blank" rel="noopener noreferrer">
+                      <a
+                        {...props}
+                        href={sourceHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onclick={() => {
+                          recordDocoAnalytics({ event: "source_view" });
+                        }}
+                      >
                         <ExternalLink class="size-4" />
                         {m.doco_view_source({ forge: sourceForgeName })}
                       </a>
@@ -823,6 +902,9 @@
             {:else}
               <a
                 href={discussionsHref}
+                onclick={() => {
+                  recordDocoAnalytics({ event: "discussion_open" });
+                }}
                 class="border-primary/40 bg-primary/5 text-foreground hover:border-primary hover:bg-primary/10 inline-flex items-center gap-1.5 border px-3 py-1.5 text-xs font-medium transition-colors max-sm:min-h-11"
               >
                 <MessagesSquare class="size-3.5" />
@@ -838,13 +920,17 @@
               type="button"
               onclick={(event) => {
                 if (event.ctrlKey || event.metaKey) {
+                  recordDocoAnalytics({ event: "raw_view" });
                   window.open(rawHref, "_blank", "noopener");
                   return;
                 }
                 void copyMarkdown();
               }}
               onauxclick={(event) => {
-                if (event.button === 1) window.open(rawHref, "_blank", "noopener");
+                if (event.button === 1) {
+                  recordDocoAnalytics({ event: "raw_view" });
+                  window.open(rawHref, "_blank", "noopener");
+                }
               }}
               onpointerenter={prefetchRawMarkdown}
               onfocus={prefetchRawMarkdown}
@@ -874,14 +960,17 @@
               <button
                 type="button"
                 onclick={(event) => {
-                  window.open(
-                    event.ctrlKey || event.metaKey ? (sourceHref ?? editHref) : editHref,
-                    "_blank",
-                    "noopener",
-                  );
+                  const viewSource = event.ctrlKey || event.metaKey;
+                  const target = viewSource ? (sourceHref ?? editHref) : editHref;
+                  recordDocoAnalytics({ event: viewSource ? "source_view" : "page_edit" });
+                  window.open(target, "_blank", "noopener");
                 }}
                 onauxclick={(event) => {
-                  if (event.button === 1) window.open(sourceHref ?? editHref, "_blank", "noopener");
+                  if (event.button === 1) {
+                    const target = sourceHref ?? editHref;
+                    recordDocoAnalytics({ event: "source_view" });
+                    window.open(target, "_blank", "noopener");
+                  }
                 }}
                 class="border-foreground/15 hover:border-foreground/40 text-muted-foreground hover:text-foreground inline-flex cursor-pointer items-center justify-center border p-1.5 transition-colors max-sm:hidden"
                 aria-label={modifierHeld
@@ -1111,6 +1200,9 @@
               href={doco.prevNav.kind === "resolved"
                 ? localizeHref(doco.prevNav.href)
                 : doco.prevNav.href}
+              onclick={() => {
+                recordDocoAnalytics({ event: "page_prev" });
+              }}
               class="group border-foreground/15 hover:border-primary hover:text-foreground flex items-center gap-3 border p-4 transition-all hover:-translate-x-1"
             >
               <ArrowLeft
@@ -1137,6 +1229,9 @@
               href={doco.nextNav.kind === "resolved"
                 ? localizeHref(doco.nextNav.href)
                 : doco.nextNav.href}
+              onclick={() => {
+                recordDocoAnalytics({ event: "page_next" });
+              }}
               class="group border-foreground/15 hover:border-primary hover:text-foreground flex items-center justify-between gap-3 border p-4 transition-all hover:translate-x-1 md:justify-end md:text-right"
             >
               <span class="flex min-w-0 flex-1 flex-col items-start md:items-end">
@@ -1168,15 +1263,13 @@
   <aside class="hidden w-60 shrink-0 xl:block">
     <div class="sticky top-20 pb-6">
       {#if !data.playground}
-        <PangoScoreRail
-          score={liveScore}
-          verifiedCount={liveCount}
-          lastConfirmedAt={liveConfirmed}
-          onStampIt={scrollToStampPrompt}
-        />
+        <div class="border-foreground/15 divide-foreground/10 divide-y border-b">
+          <PangoScoreRail score={liveScore} />
+          <DocoStatsRail docoId={doco.id} {statsHref} />
+        </div>
       {/if}
       {#if tocTree.length > 0}
-        <nav>
+        <nav class={!data.playground ? "pt-4" : undefined}>
           <p class="text-muted-foreground mb-3 font-mono text-xs tracking-[0.18em] uppercase">
             {m.doco_toc_heading()}
           </p>
@@ -1350,15 +1443,27 @@
     {/snippet}
 
     {#snippet pango(close: () => void)}
-      <PangoScoreRail
-        score={liveScore}
-        verifiedCount={liveCount}
-        lastConfirmedAt={liveConfirmed}
-        onStampIt={() => {
+      <div class="border-foreground/10 divide-foreground/10 divide-y border-y">
+        <PangoScoreRail score={liveScore} />
+        <a
+          href={statsHref}
+          onclick={close}
+          class="text-muted-foreground hover:text-foreground flex min-h-11 items-center justify-between gap-3 py-2.5 text-sm transition-colors"
+        >
+          {m.doco_stats_label()}
+          <ArrowRight class="size-4" />
+        </a>
+      </div>
+      <button
+        type="button"
+        onclick={() => {
           close();
           scrollToStampPrompt();
         }}
-      />
+        class="border-foreground/15 hover:border-foreground/40 text-foreground mt-5 inline-flex min-h-11 w-full cursor-pointer items-center justify-center border px-4 text-sm font-medium transition-colors"
+      >
+        {m.doco_pango_score_stamp_it()}
+      </button>
     {/snippet}
   </MobileDocoBar>
 {/if}

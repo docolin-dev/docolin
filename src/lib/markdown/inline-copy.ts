@@ -5,6 +5,7 @@
 // set here so the cached HTML stays locale-free. One delegated listener covers
 // every copyable inline code on the page (the markup is server-rendered).
 import { toast } from "svelte-sonner";
+import { writeClipboard } from "$lib/client/clipboard";
 import { m } from "$paraglide/messages";
 
 function copyableText(code: HTMLElement): string {
@@ -50,7 +51,7 @@ export function makeCopyFocusable(el: HTMLElement): void {
 
 function copyFrom(code: HTMLElement): void {
   const text = copyableText(code);
-  void navigator.clipboard.writeText(text).then(
+  void writeClipboard(text).then(
     () => {
       code.setAttribute("data-copied", "");
       window.setTimeout(() => {

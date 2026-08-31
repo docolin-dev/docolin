@@ -110,7 +110,7 @@ export const versions = pgTable(
       .default(sql`'{}'::text[]`),
     // Author attribution list. Each entry is either { userId: uuid } for docolin
     // users (handle resolved at parse time) or { name, username?, url? } for external
-    // attribution. See docs/frontmatter-format.md `authors` field.
+    // attribution. See the `authors` field in docs/authoring/frontmatter.md.
     authors: jsonb("authors")
       .notNull()
       .default(sql`'[]'::jsonb`),
@@ -136,6 +136,15 @@ export const versions = pgTable(
       .notNull()
       .default("commonmark")
       .$type<"commonmark" | "asciidoc" | "rst" | "mdx">(),
+
+    // The tab labels this body declares, derived from bodyText when the version is written. A
+    // tab_choice observation names a label the reader picked and the stats page prints it, so
+    // the rollup checks it against these. Derived here because the answer cannot change once the
+    // row is written. Empty for a body with no tabs.
+    tabLabels: text("tab_labels")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
 
     // Verification aggregate, recomputed from the stamps ledger off the write
     // path. verificationScore is the 0-1000 reliability number, null until the

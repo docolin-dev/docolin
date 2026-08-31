@@ -110,6 +110,36 @@ describe("parseDocoFile", () => {
   });
 });
 
+describe("issue messages", () => {
+  it("bounds a message the author controls but docolin did not write", () => {
+    // zod's unrecognized-key message quotes the key, and YAML's explicit-key form has no length
+    // limit, so this arrives at 300 KB. Every issue is stored as jsonb, shown in the dashboard,
+    // and pasted verbatim into the copy-to-AI prompt.
+    const key = "K".repeat(300_000);
+    const source = [
+      "---",
+      "title: t",
+      "authors:",
+      "  - handle: someuser",
+      `    ? ${key}`,
+      "    : 1",
+      "docolin:",
+      "  schema_version: 1",
+      "  kind: hardware/gpu",
+      "  type: how-to",
+      "---",
+      "body\n",
+    ].join("\n");
+
+    const result = parseDocoFile(source);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    const issues = (result.error.details.issues ?? []) as { message: string }[];
+    expect(issues.length).toBeGreaterThan(0);
+    for (const issue of issues) expect(issue.message.length).toBeLessThan(400);
+  });
+});
+
 describe("checkDocoSourceSize", () => {
   it("passes at exactly the limit and measures bytes, not code units", () => {
     expect(checkDocoSourceSize("x".repeat(LIMITS.docoSourceBytes))).toBeNull();

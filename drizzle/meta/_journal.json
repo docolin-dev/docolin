@@ -232,6 +232,34 @@
       "when": 1783259121842,
       "tag": "0032_brown_colonel_america",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1783705887612,
+      "tag": "0033_analytics",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1786986494882,
+      "tag": "0034_dizzy_gwen_stacy",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1787055132991,
+      "tag": "0035_analytics_index_tuning",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1787139600000,
+      "tag": "0036_analytics_drop_default_partitions",
+      "breakpoints": true
     }
   ]
 }

@@ -10,6 +10,7 @@
   import PawPrint from "@lucide/svelte/icons/paw-print";
   import Search from "@lucide/svelte/icons/search";
   import CornerDownLeft from "@lucide/svelte/icons/corner-down-left";
+  import { createSearchReporter } from "$lib/client/search-analytics";
 
   // The global ⌘K search palette, mounted once in the root layout. It runs the
   // cheap lexical path (no embedding) for instant as-you-type results; pressing
@@ -19,6 +20,7 @@
   // type, and a keyboard-hint footer so the keyboard-first nature is visible.
 
   interface PaletteResult {
+    docoId: string;
     title: string;
     href: string;
     kindPath: string;
@@ -31,11 +33,13 @@
   let loading = $state(false);
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | null = null;
+  const reporter = createSearchReporter("palette");
 
   async function runSearch(raw: string): Promise<void> {
     const q = raw.trim();
     controller?.abort();
     if (q.length === 0) {
+      reporter.onCleared();
       results = [];
       loading = false;
       return;
@@ -48,6 +52,10 @@
       if (res.ok) {
         const data = (await res.json()) as { results: PaletteResult[] };
         results = data.results;
+        reporter.onResults(
+          q,
+          data.results.map((result) => result.docoId),
+        );
       }
     } catch {
       // Aborted (newer keystroke) or offline: keep the last results on screen,
@@ -67,6 +75,7 @@
   // Reset when the palette closes so it reopens clean.
   $effect(() => {
     if (!commandPalette.open) {
+      reporter.onCommit();
       query = "";
       results = [];
       loading = false;
@@ -79,6 +88,7 @@
 
   function viewAll(): void {
     if (trimmed.length === 0) return;
+    reporter.onCommit();
     void goto(localizeHref(`/search?q=${encodeURIComponent(trimmed)}`));
   }
 
@@ -107,6 +117,7 @@
     document.addEventListener("keydown", onKeydown, true);
     return () => {
       document.removeEventListener("keydown", onKeydown, true);
+      reporter.destroy();
     };
   });
 
@@ -150,10 +161,13 @@
 
       {#if results.length > 0}
         <Command.Group>
-          {#each results as result (result.href)}
+          {#each results as result, rank (result.href)}
             <Command.LinkItem
               href={localizeHref(result.href)}
               value={result.href}
+              onSelect={() => {
+                reporter.onClick(result.docoId, rank);
+              }}
               class="flex items-center justify-between gap-3 py-2"
             >
               <span class="flex min-w-0 flex-col">

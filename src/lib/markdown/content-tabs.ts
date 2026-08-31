@@ -4,6 +4,7 @@
 // cross-set sync (picking "pnpm" in one block selects it everywhere that has it)
 // and remembering the choice in localStorage. setupContentTabs wires the listener
 // once; applyTabPreference reapplies the stored choice (call it after navigations).
+import { recordDocoAnalytics } from "$lib/client/analytics";
 
 const STORAGE_KEY = "docomd-tabs";
 const MAX_PREFERRED = 20;
@@ -45,6 +46,7 @@ function onChange(event: Event): void {
   if (!event.target.classList.contains("tabbed-radio")) return;
   const label = event.target.dataset.tabLabel;
   if (label === undefined) return;
+  recordDocoAnalytics({ event: "tab_choice", bucket: label });
   // Cross-set sync can resize tab sets ABOVE the one the reader clicked; the
   // document then shifts and the clicked tab jumps away from the cursor.
   // Anchor the clicked set's viewport position across the sync and scroll by

@@ -23,7 +23,7 @@ docolin:
   aliases: [verification, pango score, stamps, verified working, trust, proof]
 
   prev: ./soft-links.md
-  next: ./attribution.md
+  next: ./analytics.md
 ---
 
 # Verification and the Pango score

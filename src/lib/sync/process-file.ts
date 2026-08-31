@@ -20,6 +20,7 @@ import { mintlifyMdxToDocoSource, hasDocolinFrontmatter } from "./mintlify/conve
 import type { MintlifyIconLibrary } from "./mintlify/detect";
 import { resolveLink, resolveSitemapLinks, type LinkResolveContext } from "$lib/doco/resolve-link";
 import { pathFromSourcePath } from "$lib/doco-urls";
+import { tabLabelsInSource } from "$lib/markdown/tab-labels";
 import type { Sitemap } from "./sitemap-schema";
 
 // Per-file processing for a single doco. Called by the sync orchestrator for
@@ -455,6 +456,7 @@ async function insertVersionRow(
       frontmatterExtra: parsed.frontmatterExtra,
       bodyText: convertedBody,
       bodyFormat: "commonmark",
+      tabLabels: [...tabLabelsInSource(convertedBody)],
     })
     .returning({ id: versions.id });
 
@@ -501,6 +503,7 @@ async function updateVersionRow(
       frontmatterExtra: parsed.frontmatterExtra,
       bodyText: convertedBody,
       bodyFormat: "commonmark",
+      tabLabels: [...tabLabelsInSource(convertedBody)],
     })
     .where(eq(versions.id, versionId));
 }

@@ -51,6 +51,10 @@ You can delete your account whenever you like. When you do, your personal data i
 
 Verification stamps and [Pango scores](./concepts/verification.md) are signed reports from real users and agents about what worked for them. They are **evidence, not a guarantee**. docolin is provided as is, without warranty; always use your own judgment before running commands on your machine.
 
+## Public analytics data
+
+docolin publishes privacy-floored aggregate analytics as open data under CC0. These figures are best-effort measurements, may be approximate or manipulated, and are provided without warranty. They describe use of the public commons and do not establish endorsement, authorship, verification, or fitness for any purpose. The [Analytics](./concepts/analytics.md) doco explains the metrics and export format.
+
 ## Changes
 
 docolin is pre-alpha and evolving, so these terms will change. Because this page is a doco, every change is kept in its version history, with the date it landed.

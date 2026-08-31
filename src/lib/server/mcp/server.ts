@@ -1,5 +1,6 @@
 import { TOOL_DEFINITIONS, executeTool, type ToolContext } from "./tools";
 import { buildMcpInstructions } from "./instructions";
+import { classifyMcpClient } from "$lib/analytics/ua";
 
 // Minimal stateless MCP server over JSON-RPC 2.0 (Streamable HTTP, JSON
 // responses, no session). Hand-rolled rather than pulling the SDK or the
@@ -47,6 +48,19 @@ async function handleOne(req: RpcRequest, ctx: ToolContext): Promise<RpcResponse
 
   switch (req.method) {
     case "initialize":
+      ctx.recordEvent("mcp_connect", {
+        clientFamily: classifyMcpClient(
+          typeof req.params === "object" &&
+            req.params !== null &&
+            "clientInfo" in req.params &&
+            typeof req.params.clientInfo === "object" &&
+            req.params.clientInfo !== null &&
+            "name" in req.params.clientInfo &&
+            typeof req.params.clientInfo.name === "string"
+            ? req.params.clientInfo.name
+            : null,
+        ),
+      });
       return ok(id, {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
@@ -60,6 +74,8 @@ async function handleOne(req: RpcRequest, ctx: ToolContext): Promise<RpcResponse
     case "tools/call": {
       const params = (req.params ?? {}) as { name?: unknown; arguments?: unknown };
       if (typeof params.name !== "string") return err(id, -32602, "missing tool name");
+      const knownTool = TOOL_DEFINITIONS.some((definition) => definition.name === params.name);
+      ctx.recordEvent("mcp_tool_call", { tool: knownTool ? params.name : "other" });
       const args =
         typeof params.arguments === "object" && params.arguments !== null
           ? (params.arguments as Record<string, unknown>)

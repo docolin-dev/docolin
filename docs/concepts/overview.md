@@ -48,6 +48,9 @@ Each idea below has its own page. Start anywhere.
     - [Verification and the Pango score](./verification.md){ icon=badge-check }
       Real users stamp whether a guide actually worked for them. The Pango score shows how well it has held up.
 
+    - [Analytics](./analytics.md){ icon=chart-no-axes-combined }
+      Human reading, AI use, and verification remain distinct, public signals without visitor or session records.
+
     - [Attribution](./attribution.md){ icon=at-sign }
       Every doco credits its author, and every answer an AI builds from it carries that credit.
 

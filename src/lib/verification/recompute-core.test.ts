@@ -1,6 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import {
   competenceWeightFromHistory,
+  effectiveStampRows,
   summarizeStamps,
   daysBetween,
   type StampRow,
@@ -80,6 +81,32 @@ describe("summarizeStamps dedupe", () => {
     expect(summary.stampCount).toBe(3);
     // Three anonymous stamps weigh 0.15 total, far below the gate, so no score.
     expect(summary.score).toBeNull();
+  });
+});
+
+describe("effectiveStampRows", () => {
+  it("exposes the exact active ledger rows used by public statistics", () => {
+    const first = row({
+      voterUserId: "same-voter",
+      outcome: "worked",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    });
+    const latest = row({
+      voterUserId: "same-voter",
+      outcome: "worked_with_caveats",
+      createdAt: new Date("2026-02-01T00:00:00Z"),
+    });
+    const anonymous = row({ source: "anonymous", voterUserId: null, voterCreatedAt: null });
+
+    expect(effectiveStampRows([first, latest, anonymous]).map((stamp) => stamp.id)).toEqual([
+      latest.id,
+      anonymous.id,
+    ]);
+  });
+
+  it("removes retractions and their targets", () => {
+    const worked = row({ voterUserId: "retracting-voter" });
+    expect(effectiveStampRows([worked, retraction(worked)])).toEqual([]);
   });
 });
 
