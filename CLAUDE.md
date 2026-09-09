@@ -32,7 +32,7 @@ Stack & conventions:
 - **i18n:** ParaglideJS (`@inlang/paraglide-js`), already set up. Base locale: `en`. Additional locales: `de`, `fr`. Source messages live in `messages/{locale}.json`; every key must exist in every locale (`bun run check:messages` enforces sync). Generated runtime lives in `src/paraglide/` (do not edit by hand). Never hardcode user-facing strings.
 - **Theme:** Light and dark. `mode-watcher` toggles `.dark` on `<html>` (set before first paint, so no flash); a `.light` class can pin a subtree to light. App surfaces and the marketing site both theme. Use theme tokens so colors flip with the theme; reach for a `dark:` override only where a token cannot express the difference (e.g. hiding a light-only gradient, or swapping paired light/dark images).
 - **Deployment:** Currently `@sveltejs/adapter-auto`; concrete adapter TBD as the project firms up.
-- **Analytics:** None.
+- **Analytics:** Self-hosted Plausible, script in `src/app.html`. Cookieless, aggregate only. The query string is stripped in `transformRequest` before send, so search terms never leave the browser.
 - **Punctuation:** Never use em dashes (—) or double hyphens (--). Use commas, periods, or restructure the sentence instead.
 - **Linting:** Never trust inline IDE diagnostics/squiggles. Always verify by running `bun run check`, which runs Prettier, ESLint, and svelte-check.
 - **Test runner:** `bun test` (built-in, no extra dependency). Co-locate `*.test.ts` files next to the source they cover.

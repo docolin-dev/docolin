@@ -10,6 +10,32 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-title" content="Docolin" />
     <link rel="manifest" href="/site.webmanifest" />
+    <!-- Self-hosted Plausible. Cookieless, aggregate only, never tied to a reader. -->
+    <script
+      async
+      src="https://analytics.oseifert.ch/js/pa-8eEOYsYZpFknYYJJQt4Eo.js"
+      onerror="console.debug('Analytics script failed to load, which is non-critical')"
+    ></script>
+    <script>
+      window.plausible =
+        window.plausible ||
+        function () {
+          (plausible.q = plausible.q || []).push(arguments);
+        };
+      plausible.init =
+        plausible.init ||
+        function (i) {
+          plausible.o = i || {};
+        };
+      plausible.init({
+        // The payload is location.href, and /search carries the reader's typed query in `?q=`.
+        transformRequest: function (payload) {
+          var url = new URL(payload.u);
+          payload.u = url.origin + url.pathname;
+          return payload;
+        },
+      });
+    </script>
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">

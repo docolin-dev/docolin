@@ -61,10 +61,9 @@ If you sign in:
 
 ## Analytics
 
-Today, docolin runs **no analytics at all**.
+docolin runs privacy-friendly, self-hosted analytics (Plausible) to understand how traffic flows and improve the platform. It is **cookieless**, records **aggregate traffic only**, is never tied to your identity, and is never sold. The analytics server is ours, so your visit is not handed to a third party.
 
-!!! note "Planned"
-    We intend to add privacy-friendly, self-hosted analytics (Plausible) to understand how traffic flows and improve the platform. When it ships it will be **cookieless**, record **aggregate traffic only**, never be tied to your identity, and never be sold. This page will be updated the day it goes live.
+Pages are reported by their path alone. The query string is stripped before anything is sent, so what you type into search never reaches the analytics server.
 
 ## Cookies
 
