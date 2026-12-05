@@ -608,6 +608,114 @@ describe("createDataPrefetchCache", () => {
     expect(cache.size).toBe(0);
   });
 
+  it("drops inFlight before awaiting teed oversized-clone cancellation so late callers never stall", async () => {
+    const encoder = new TextEncoder();
+    let calls = 0;
+    let firstController!: ReadableStreamDefaultController<Uint8Array>;
+
+    const baseFetch = (): Promise<Response> => {
+      calls += 1;
+      if (calls === 1) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            firstController = controller;
+            controller.enqueue(encoder.encode("x".repeat(64)));
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { "cache-control": "public, max-age=0, s-maxage=120" },
+          }),
+        );
+      }
+      return Promise.resolve(publicJsonResponse('{"second":true}'));
+    };
+
+    const cache = createDataPrefetchCache({ baseFetch, origin: ORIGIN, maxEntryChars: 32 });
+    const url = `${ORIGIN}/docolin/docolin/oversized-held/__data.json?x-sveltekit-invalidated=01`;
+
+    // Caller #1 receives response #1 but has NOT drained its body yet.
+    const firstRes = await cache.fetch(url, {});
+    // Let the background clone reader consume the first 64-char chunk and abort.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(calls).toBe(1);
+    expect(cache.has(url)).toBe(false);
+    expect(cache.shouldSkipWarm(url)).toBe(true);
+
+    // Caller #2 arrives while caller #1's stream is still open: must immediately start
+    // fetch #2 and resolve without waiting for caller #1's body to close.
+    const secondRes = await cache.fetch(url, {});
+    expect(calls).toBe(2);
+    expect(await secondRes.text()).toBe('{"second":true}');
+
+    // Cleanly finish caller #1's stream.
+    firstController.close();
+    expect((await firstRes.text()).length).toBe(64);
+  });
+
+  it("uses remaining header-receipt TTL for post-body oversized skip markers", async () => {
+    let clock = 1_000;
+    const encoder = new TextEncoder();
+    const baseFetch = (): Promise<Response> => {
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            // Stream takes 5s after headers when only 1s of freshness remained.
+            clock += 5_000;
+            controller.enqueue(encoder.encode("y".repeat(64)));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return Promise.resolve(
+        new Response(stream, {
+          status: 200,
+          headers: {
+            "cache-control": "public, max-age=0, s-maxage=10",
+            age: "9",
+          },
+        }),
+      );
+    };
+
+    const cache = createDataPrefetchCache({
+      baseFetch,
+      origin: ORIGIN,
+      now: () => clock,
+      maxEntryChars: 32,
+    });
+    const url = `${ORIGIN}/docolin/docolin/slow-oversized/__data.json?x-sveltekit-invalidated=01`;
+
+    await cache.warm(url);
+    expect(cache.has(url)).toBe(false);
+    expect(cache.shouldSkipWarm(url)).toBe(false);
+  });
+
+  it("aborts stalled background warms when warmTimeoutMs expires so concurrency slots recover", async () => {
+    let aborted = false;
+    const baseFetch = (_input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+
+    const cache = createDataPrefetchCache({
+      baseFetch,
+      origin: ORIGIN,
+      warmTimeoutMs: 20,
+    });
+    const url = `${ORIGIN}/docolin/docolin/hung/__data.json?x-sveltekit-invalidated=01`;
+
+    await cache.warm(url);
+    expect(aborted).toBe(true);
+    expect(cache.has(url)).toBe(false);
+  });
+
   it("isolates same-origin mutations, deduplicates invalidated waiters onto newer post-mutation GETs, and cancels stale handoffs cleanly", async () => {
     let fetchCalls = 0;
     let releasePreWriteGet!: (res: Response) => void;
@@ -887,6 +995,135 @@ describe("setupPagePrefetcher lifecycle & shared concurrency cap", () => {
 
       controller.teardown();
       expect(listeners.get("visibilitychange")?.size ?? 0).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, "window", { value: prevWindow, configurable: true });
+      Object.defineProperty(globalThis, "document", { value: prevDocument, configurable: true });
+      Object.defineProperty(globalThis, "navigator", { value: prevNavigator, configurable: true });
+    }
+  });
+
+  it("stops draining queued warms when Data Saver activates, connection drops to 2g, or the tab hides mid-queue", async () => {
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevNavigator = globalThis.navigator;
+
+    let visibilityState: "hidden" | "visible" = "visible";
+    const connection = { saveData: false, effectiveType: "4g" };
+    const pageLinks = [
+      "/docolin/docolin/q1",
+      "/docolin/docolin/q2",
+      "/docolin/docolin/q3",
+      "/docolin/docolin/q4",
+    ];
+    const listeners = new Map<string, Set<() => void>>();
+    const fetchedUrls: string[] = [];
+    const pendingResolvers: (() => void)[] = [];
+
+    const fakeFetch = ((input: RequestInfo | URL): Promise<Response> => {
+      fetchedUrls.push(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      return new Promise<Response>((resolve) => {
+        pendingResolvers.push(() => {
+          resolve(publicJsonResponse('{"ok":true}'));
+        });
+      });
+    }) as typeof window.fetch;
+
+    function makeAnchor(href: string): {
+      getAttribute: (name: string) => string | null;
+      hasAttribute: () => boolean;
+      closest: () => null;
+      getBoundingClientRect: () => DOMRect;
+    } {
+      return {
+        getAttribute: (name: string): string | null => (name === "href" ? href : null),
+        hasAttribute: (): boolean => false,
+        closest: (): null => null,
+        getBoundingClientRect: (): DOMRect =>
+          ({ width: 100, height: 24, top: 0, bottom: 24, left: 0, right: 100 }) as DOMRect,
+      };
+    }
+
+    const fakeWindow = {
+      fetch: fakeFetch,
+      location: { origin: ORIGIN, href: `${ORIGIN}/docolin/docolin/page-q` },
+      innerHeight: 900,
+      requestIdleCallback: (cb: () => void): number => {
+        cb();
+        return 1;
+      },
+      cancelIdleCallback: (): void => undefined,
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    };
+
+    const fakeDocument = {
+      get visibilityState(): "hidden" | "visible" {
+        return visibilityState;
+      },
+      querySelectorAll: (selector: string): unknown[] =>
+        selector === '[data-prefetch-scope="navbar"] a[href]' ? pageLinks.map(makeAnchor) : [],
+      querySelector: (): null => null,
+      addEventListener: (type: string, fn: () => void): void => {
+        const set = listeners.get(type) ?? new Set<() => void>();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: () => void): void => {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+
+    Object.defineProperty(globalThis, "window", { value: fakeWindow, configurable: true });
+    Object.defineProperty(globalThis, "document", { value: fakeDocument, configurable: true });
+    Object.defineProperty(globalThis, "navigator", {
+      value: { connection },
+      configurable: true,
+    });
+
+    try {
+      const controller = setupPagePrefetcher();
+      controller.scheduleForCurrentPage();
+      expect(fetchedUrls.length).toBe(2);
+
+      // Reader enables Data Saver while q1 and q2 are in flight: q3 and q4 must NOT start.
+      connection.saveData = true;
+      pendingResolvers.shift()?.();
+      pendingResolvers.shift()?.();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(fetchedUrls).toEqual([
+        `${ORIGIN}/docolin/docolin/q1/__data.json?x-sveltekit-invalidated=01`,
+        `${ORIGIN}/docolin/docolin/q2/__data.json?x-sveltekit-invalidated=01`,
+      ]);
+
+      // Disable Data Saver and schedule again: q1/q2 are cached, q3/q4 launch;
+      // hide the tab while q3/q4 are running, verify queued work pauses and resumes on visible.
+      connection.saveData = false;
+      pageLinks.push("/docolin/docolin/q5");
+      controller.scheduleForCurrentPage();
+      expect(fetchedUrls.length).toBe(4);
+
+      visibilityState = "hidden";
+      pendingResolvers.shift()?.();
+      pendingResolvers.shift()?.();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(fetchedUrls.length).toBe(4);
+
+      // Switching back to visible retries the remaining uncached target (q5).
+      visibilityState = "visible";
+      for (const fn of listeners.get("visibilitychange") ?? []) fn();
+      expect(fetchedUrls).toEqual([
+        `${ORIGIN}/docolin/docolin/q1/__data.json?x-sveltekit-invalidated=01`,
+        `${ORIGIN}/docolin/docolin/q2/__data.json?x-sveltekit-invalidated=01`,
+        `${ORIGIN}/docolin/docolin/q3/__data.json?x-sveltekit-invalidated=01`,
+        `${ORIGIN}/docolin/docolin/q4/__data.json?x-sveltekit-invalidated=01`,
+        `${ORIGIN}/docolin/docolin/q5/__data.json?x-sveltekit-invalidated=01`,
+      ]);
+
+      while (pendingResolvers.length > 0) pendingResolvers.shift()?.();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      controller.teardown();
     } finally {
       Object.defineProperty(globalThis, "window", { value: prevWindow, configurable: true });
       Object.defineProperty(globalThis, "document", { value: prevDocument, configurable: true });

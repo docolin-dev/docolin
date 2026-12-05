@@ -38,6 +38,7 @@ const MAX_PREFETCH_PER_PAGE = 12;
 const SIDEBAR_PRIORITY_SLOTS = 4;
 const MAX_PRELOAD_CODE_ROUTES = 6;
 const PREFETCH_CONCURRENCY = 2;
+const WARM_TIMEOUT_MS = 15_000;
 const IDLE_TIMEOUT_MS = 500;
 const FALLBACK_IDLE_DELAY_MS = 250;
 
@@ -130,16 +131,23 @@ function cancelBody(res: Response): void {
 
 /** Reads a response body incrementally up to `maxChars`. Cancels the stream
  *  early as soon as the limit is exceeded unless `shouldFinishEvenIfOversized()`
- *  is true (e.g. a foreground click joined mid-stream and needs the full body). */
+ *  is true (e.g. a foreground click joined mid-stream and needs the full body).
+ *  Calls `onAbortOversized` synchronously before awaiting cancellation so callers
+ *  can drop the `inFlight` entry immediately even if cancelling a teed clone waits
+ *  on the sibling stream. */
 async function readTextWithinLimit(
   res: Response,
   maxChars: number,
   shouldFinishEvenIfOversized: () => boolean,
+  onAbortOversized?: () => void,
 ): Promise<{ body: string; oversized: boolean } | null> {
   if (res.body === null) {
     const body = await res.text();
     const oversized = body.length > maxChars;
-    if (oversized && !shouldFinishEvenIfOversized()) return null;
+    if (oversized && !shouldFinishEvenIfOversized()) {
+      onAbortOversized?.();
+      return null;
+    }
     return { body, oversized };
   }
 
@@ -154,6 +162,7 @@ async function readTextWithinLimit(
       if (body.length > maxChars) {
         oversized = true;
         if (!shouldFinishEvenIfOversized()) {
+          onAbortOversized?.();
           await reader.cancel().catch(() => undefined);
           return null;
         }
@@ -162,7 +171,10 @@ async function readTextWithinLimit(
     body += decoder.decode();
     if (body.length > maxChars) {
       oversized = true;
-      if (!shouldFinishEvenIfOversized()) return null;
+      if (!shouldFinishEvenIfOversized()) {
+        onAbortOversized?.();
+        return null;
+      }
     }
     return { body, oversized };
   } finally {
@@ -564,6 +576,7 @@ export interface DataPrefetchCacheOptions {
   maxTtlMs?: number;
   maxEntryChars?: number;
   negativeTtlMs?: number;
+  warmTimeoutMs?: number;
 }
 
 /** Creates an in-memory, bounded LRU cache + in-flight deduplicator for
@@ -578,6 +591,7 @@ export function createDataPrefetchCache(options: DataPrefetchCacheOptions): Data
     maxTtlMs = MAX_TAB_TTL_MS,
     maxEntryChars = MAX_ENTRY_CHARS,
     negativeTtlMs = DEFAULT_NEGATIVE_TTL_MS,
+    warmTimeoutMs = WARM_TIMEOUT_MS,
   } = options;
 
   const cache = new Map<string, CachedDataResponse>();
@@ -668,9 +682,18 @@ export function createDataPrefetchCache(options: DataPrefetchCacheOptions): Data
     if (getFresh(key) !== null || inFlight.has(key) || isNegativelyCached(key)) return;
 
     const startEpoch = epoch;
+    const controller =
+      warmTimeoutMs > 0 && typeof AbortController === "function" ? new AbortController() : null;
+    const timeoutId =
+      controller !== null
+        ? setTimeout(() => {
+            controller.abort();
+          }, warmTimeoutMs)
+        : null;
     const init = {
       credentials: "same-origin",
       priority: "low",
+      ...(controller !== null ? { signal: controller.signal } : {}),
     } as RequestInit;
 
     const entry: InFlightEntry = {
@@ -727,12 +750,17 @@ export function createDataPrefetchCache(options: DataPrefetchCacheOptions): Data
           res,
           maxEntryChars,
           () => entry.waiters > 0 && startEpoch === epoch,
+          () => {
+            entry.settled = true;
+            if (inFlight.get(key) === entry) inFlight.delete(key);
+            if (startEpoch === epoch) {
+              recordNegative(key, expiresAt - now(), true);
+            }
+          },
         );
         entry.settled = true;
         if (inFlight.get(key) === entry) inFlight.delete(key);
-        if (startEpoch !== epoch) return { snapshot: null, handoff: null };
-        if (readResult === null) {
-          recordNegative(key, ttlMs, true);
+        if (startEpoch !== epoch || readResult === null) {
           return { snapshot: null, handoff: null };
         }
 
@@ -749,13 +777,16 @@ export function createDataPrefetchCache(options: DataPrefetchCacheOptions): Data
           }
           return { snapshot, handoff: null };
         }
-        recordNegative(key, ttlMs, true);
+        recordNegative(key, expiresAt - now(), true);
         return entry.waiters > 0 ? { snapshot, handoff: null } : { snapshot: null, handoff: null };
       })
       .catch((): InFlightOutcome => {
         entry.settled = true;
         if (inFlight.get(key) === entry) inFlight.delete(key);
         return { snapshot: null, handoff: null };
+      })
+      .finally(() => {
+        if (timeoutId !== null) clearTimeout(timeoutId);
       });
 
     entry.promise = promise;
@@ -898,12 +929,17 @@ export function createDataPrefetchCache(options: DataPrefetchCacheOptions): Data
           cloned,
           maxEntryChars,
           () => entry.waiters > 0 && startEpoch === epoch,
+          () => {
+            entry.settled = true;
+            if (inFlight.get(key) === entry) inFlight.delete(key);
+            if (startEpoch === epoch) {
+              recordNegative(key, expiresAt - now(), true);
+            }
+          },
         );
         entry.settled = true;
         if (inFlight.get(key) === entry) inFlight.delete(key);
-        if (startEpoch !== epoch) return { snapshot: null, handoff: null };
-        if (readResult === null) {
-          recordNegative(key, ttlMs, true);
+        if (startEpoch !== epoch || readResult === null) {
           return { snapshot: null, handoff: null };
         }
 
@@ -920,7 +956,7 @@ export function createDataPrefetchCache(options: DataPrefetchCacheOptions): Data
           }
           return { snapshot, handoff: null };
         }
-        recordNegative(key, ttlMs, true);
+        recordNegative(key, expiresAt - now(), true);
         return entry.waiters > 0 ? { snapshot, handoff: null } : { snapshot: null, handoff: null };
       })
       .catch((): InFlightOutcome => {
@@ -1068,8 +1104,25 @@ export function setupPagePrefetcher(): PagePrefetchController {
     }
   }
 
+  function isBackgroundPrefetchBlocked(): boolean {
+    const navConnection = (navigator as Navigator & { connection?: NetworkInformationLike })
+      .connection;
+    return shouldSkipBackgroundPrefetch(navConnection);
+  }
+
   function pumpQueue(): void {
     while (activeWarmCount < PREFETCH_CONCURRENCY && activeQueueCursor < activeQueue.length) {
+      if (document.visibilityState === "hidden") {
+        activeQueue = [];
+        activeQueueCursor = 0;
+        pendingVisibilityRetry = true;
+        return;
+      }
+      if (isBackgroundPrefetchBlocked()) {
+        activeQueue = [];
+        activeQueueCursor = 0;
+        return;
+      }
       const nextUrl = activeQueue[activeQueueCursor];
       activeQueueCursor += 1;
       activeWarmCount += 1;
@@ -1091,9 +1144,7 @@ export function setupPagePrefetcher(): PagePrefetchController {
     }
     pendingVisibilityRetry = false;
 
-    const navConnection = (navigator as Navigator & { connection?: NetworkInformationLike })
-      .connection;
-    if (shouldSkipBackgroundPrefetch(navConnection)) return;
+    if (isBackgroundPrefetchBlocked()) return;
 
     const currentUrl = new URL(window.location.href);
     const dePath = deLocalizeUrl(currentUrl).pathname;
