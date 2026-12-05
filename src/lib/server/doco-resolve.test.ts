@@ -6,7 +6,9 @@ void mock.module("$env/dynamic/private", () => ({ env: {} }));
 
 const { createRequestDb, runWithDb } = await import("./db");
 const {
+  DOCO_CACHE_REVALIDATE,
   docoViewerCacheControl,
+  isImmutableDocoVersion,
   resolveDocoIdentity,
   resolveProjectDoco,
   resolveProjectDocoVersion,
@@ -189,15 +191,52 @@ describe("deterministic doco identity resolution", () => {
   });
 });
 
+describe("isImmutableDocoVersion", () => {
+  const fullSha = "a".repeat(40);
+
+  it("is true only for a full 40-char commit SHA owned by a single doco row", () => {
+    expect(isImmutableDocoVersion({ kind: "sha", value: fullSha }, 1)).toBe(true);
+    expect(isImmutableDocoVersion({ kind: "sha", value: fullSha }, 0)).toBe(false);
+    expect(isImmutableDocoVersion({ kind: "sha", value: fullSha }, 2)).toBe(false);
+    expect(isImmutableDocoVersion({ kind: "sha", value: "a".repeat(39) }, 1)).toBe(false);
+    expect(isImmutableDocoVersion({ kind: "number", value: 1 }, 1)).toBe(false);
+    expect(isImmutableDocoVersion({ kind: "tag", value: "v1.0" }, 1)).toBe(false);
+    expect(isImmutableDocoVersion(null, 1)).toBe(false);
+  });
+});
+
 describe("docoViewerCacheControl", () => {
   const fullSha = "a".repeat(40);
 
-  it("reserves immutable caching for full 40-char commit SHAs matching a single doco and keeps data requests uncached", () => {
-    // SvelteKit __data.json requests must always bypass browser/edge caches.
-    expect(docoViewerCacheControl(null, true, 1)).toBe("private, no-store");
-    expect(docoViewerCacheControl({ kind: "sha", value: fullSha }, true, 1)).toBe(
-      "private, no-store",
-    );
+  it("reserves immutable caching for full 40-char HTML commit SHAs and separates latest vs versioned __data.json TTLs", () => {
+    // Latest canonical __data.json (actively purged on sync) gets 24h edge TTL, max-age=0, never immutable.
+    const latestData = docoViewerCacheControl(null, true, 1, "?x-sveltekit-invalidated=01");
+    expect(latestData).toBe(DOCO_CACHE_REVALIDATE);
+    expect(latestData).toContain("max-age=0");
+    expect(latestData).toContain("s-maxage=86400");
+    expect(latestData).not.toContain("immutable");
+
+    // Explicit versioned __data.json (not purged on sync) uses shorter 5-min edge TTL, never immutable.
+    for (const ref of [
+      { kind: "sha" as const, value: fullSha },
+      { kind: "number" as const, value: 1 },
+      { kind: "tag" as const, value: "v1.0" },
+    ]) {
+      const header = docoViewerCacheControl(ref, true, 1, "?x-sveltekit-invalidated=01");
+      expect(header).toContain("max-age=0");
+      expect(header).toContain("s-maxage=300");
+      expect(header).not.toContain("s-maxage=86400");
+      expect(header).not.toContain("immutable");
+    }
+
+    // Untracked __data.json variants (trailing slash, extra query params, bare __data.json) bypass shared cache.
+    for (const badSearch of [
+      "",
+      "?x-sveltekit-trailing-slash=1&x-sveltekit-invalidated=01",
+      "?utm=1&x-sveltekit-invalidated=01",
+    ]) {
+      expect(docoViewerCacheControl(null, true, 1, badSearch)).toBe("private, no-store");
+    }
 
     // Full 40-char git commit SHA matching a single doco pins one immutable revision.
     expect(docoViewerCacheControl({ kind: "sha", value: fullSha }, false, 1)).toContain(

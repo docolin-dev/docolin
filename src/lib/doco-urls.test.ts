@@ -1,9 +1,12 @@
 import { describe, it, expect } from "bun:test";
+import { baseLocale, locales } from "$paraglide/runtime";
+import { SITE_URL } from "$lib/site";
 import {
   pathFromSourcePath,
   stripDocExtension,
   rebuildPathInSource,
   parseVersionRef,
+  publicLatestUrls,
 } from "./doco-urls";
 
 describe("stripDocExtension", () => {
@@ -84,5 +87,63 @@ describe("parseVersionRef", () => {
 
   it("ignores a trailing empty @ suffix", () => {
     expect(parseVersionRef("intro@")).toEqual({ pathPart: "intro@", versionRef: null });
+  });
+});
+
+describe("publicLatestUrls", () => {
+  it("emits HTML and canonical SvelteKit __data.json purge targets for every locale", () => {
+    const urls = publicLatestUrls({
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: "intro",
+    });
+
+    expect(urls.length).toBe(locales.length * 2);
+    for (const loc of locales) {
+      const prefix = loc === baseLocale ? "" : `/${loc}`;
+      const base = `${SITE_URL}${prefix}/docolin/docolin/intro`;
+      expect(urls).toContain(base);
+      expect(urls).toContain(`${base}/__data.json?x-sveltekit-invalidated=01`);
+    }
+  });
+
+  it("matches SvelteKit's .html__data.json suffix rule for .html-ending doco paths", () => {
+    const urls = publicLatestUrls({
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: "guide.html",
+    });
+
+    expect(urls.length).toBe(locales.length * 2);
+    for (const loc of locales) {
+      const prefix = loc === baseLocale ? "" : `/${loc}`;
+      const base = `${SITE_URL}${prefix}/docolin/docolin/guide.html`;
+      expect(urls).toContain(base);
+      expect(urls).toContain(`${base}__data.json?x-sveltekit-invalidated=01`);
+      expect(urls).not.toContain(`${base}/__data.json?x-sveltekit-invalidated=01`);
+    }
+  });
+
+  it("percent-encodes path-breaking characters (#, ?, %, spaces) while keeping URL-safe characters like +", () => {
+    const urls = publicLatestUrls({
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: "guides/faq#install?v=1 100% c++",
+    });
+
+    const expectedEncoded = "guides/faq%23install%3Fv=1%20100%25%20c++";
+    expect(urls).toContain(`${SITE_URL}/docolin/docolin/${expectedEncoded}`);
+    expect(urls).toContain(
+      `${SITE_URL}/docolin/docolin/${expectedEncoded}/__data.json?x-sveltekit-invalidated=01`,
+    );
+    for (const rawUrl of urls) {
+      const parsed = new URL(rawUrl);
+      expect(parsed.hash).toBe("");
+      if (rawUrl.includes("__data.json")) {
+        expect(parsed.search).toBe("?x-sveltekit-invalidated=01");
+      } else {
+        expect(parsed.search).toBe("");
+      }
+    }
   });
 });

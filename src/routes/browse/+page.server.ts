@@ -20,13 +20,7 @@ export interface RootCard {
   count: number;
 }
 
-export const load: PageServerLoad = async ({ setHeaders, isDataRequest }) => {
-  setHeaders({
-    "cache-control": isDataRequest
-      ? "private, no-store"
-      : "public, max-age=0, s-maxage=3600, stale-while-revalidate=604800",
-  });
-
+export const load: PageServerLoad = async ({ setHeaders }) => {
   // One grouped scan for counts (each version rolled up to its top-level ancestor
   // via subpath), plus the registry rows for the roots. The "listable doco"
   // predicate matches search/facets so the numbers agree across the site.
@@ -62,6 +56,12 @@ export const load: PageServerLoad = async ({ setHeaders, isDataRequest }) => {
       count: counts.get(root) ?? 0,
     }),
   );
+
+  // Set cache headers only after all DB reads succeed so a rejected __data.json
+  // load keeps SvelteKit's private, no-store default instead of caching a 200 error.
+  setHeaders({
+    "cache-control": "public, max-age=0, s-maxage=3600, stale-while-revalidate=604800",
+  });
 
   return { feed, roots };
 };

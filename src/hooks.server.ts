@@ -1,6 +1,7 @@
 import type { Handle } from "@sveltejs/kit";
 import { sequence } from "@sveltejs/kit/hooks";
 import { authService } from "$lib/server/auth";
+import { createAuthHandle } from "$lib/server/auth-handle";
 import { createRequestDb, runWithDb } from "$lib/server/db";
 import { findUserByWorkosId } from "$lib/server/users";
 import { paraglideMiddleware } from "$paraglide/server";
@@ -17,37 +18,7 @@ const paraglideHandle: Handle = ({ event, resolve }) =>
     });
   });
 
-const authHandle: Handle = async ({ event, resolve }) => {
-  const { auth, refreshedSessionData } = await authService.withAuth(event.request);
-  event.locals.auth = auth;
-
-  // Resolve our own DB user/org on every authed request so every route can
-  // distinguish "WorkOS-authed only" from "fully onboarded" without its own
-  // DB query. One per-request select; cheap.
-  if (auth.user) {
-    const lookup = await findUserByWorkosId(auth.user.id);
-    event.locals.dbUser = lookup?.user ?? null;
-    event.locals.personalOrg = lookup?.personalOrg ?? null;
-  } else {
-    event.locals.dbUser = null;
-    event.locals.personalOrg = null;
-  }
-
-  let response = await resolve(event);
-
-  if (refreshedSessionData) {
-    const { headers } = await authService.saveSession(undefined, refreshedSessionData);
-    const setCookie = headers?.["Set-Cookie"] ?? headers?.["set-cookie"];
-    if (setCookie) {
-      response = new Response(response.body, response);
-      for (const value of Array.isArray(setCookie) ? setCookie : [setCookie]) {
-        response.headers.append("Set-Cookie", value);
-      }
-    }
-  }
-
-  return response;
-};
+const authHandle = createAuthHandle({ authService, findUserByWorkosId });
 
 // Per-request database handle. On Cloudflare a Neon WebSocket connection is
 // request-scoped, so open one per request and bind it for the request's
