@@ -690,7 +690,7 @@
   <aside class="sticky top-20 hidden h-[calc(100vh-7.5rem)] w-60 shrink-0 self-start lg:block">
     {#if sitemap.length > 0}
       <ScrollArea bind:viewportRef={sidebarViewport} class="h-full">
-        <nav class="pr-3 pb-6">
+        <nav data-prefetch-scope="sidebar" class="pr-3 pb-6">
           <p class="text-muted-foreground mb-3 font-mono text-xs tracking-[0.18em] uppercase">
             {data.project.displayName ?? data.project.slug}
           </p>
@@ -705,7 +705,7 @@
     {/if}
   </aside>
 
-  <article class="min-w-0 flex-1">
+  <article data-prefetch-scope="content" class="min-w-0 flex-1">
     <div class="mx-auto max-w-3xl">
       <!-- Doco header in three visual zones answering distinct reader
            questions: identity (title + description), applicability (is this
@@ -1105,7 +1105,7 @@
       </aside>
 
       {#if doco.prevNav !== null || doco.nextNav !== null}
-        <footer class="mt-8 grid gap-4 text-sm md:grid-cols-2">
+        <footer data-prefetch-scope="pager" class="mt-8 grid gap-4 text-sm md:grid-cols-2">
           {#if doco.prevNav}
             <a
               href={doco.prevNav.kind === "resolved"
