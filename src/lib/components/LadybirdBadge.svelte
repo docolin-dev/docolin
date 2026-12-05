@@ -59,8 +59,8 @@
           aria-label={m.nav_ladybird_aria()}
           title={m.nav_ladybird_badge()}
           class={compact
-            ? "group border-destructive/30 bg-destructive/8 text-foreground hover:border-destructive/55 hover:bg-destructive/14 inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 border px-2 text-xs font-medium tracking-tight whitespace-nowrap transition-colors"
-            : "group border-destructive/30 bg-destructive/8 text-foreground hover:border-destructive/55 hover:bg-destructive/14 inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 border px-2 text-xs font-medium tracking-tight whitespace-nowrap transition-colors"}
+            ? "group border-destructive/30 bg-destructive/8 text-foreground hover:border-destructive/55 hover:bg-destructive/14 relative inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 border px-2 text-xs font-medium tracking-tight whitespace-nowrap transition-colors after:absolute after:top-1/2 after:left-1/2 after:size-full after:min-h-11 after:min-w-11 after:-translate-x-1/2 after:-translate-y-1/2 after:content-['']"
+            : "group border-destructive/30 bg-destructive/8 text-foreground hover:border-destructive/55 hover:bg-destructive/14 relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 border px-2 text-xs font-medium tracking-tight whitespace-nowrap transition-colors after:absolute after:top-1/2 after:left-1/2 after:size-full after:min-h-11 after:min-w-11 after:-translate-x-1/2 after:-translate-y-1/2 after:content-['']"}
         >
           <Ladybird
             class="size-3.5 shrink-0 transition-transform duration-200 group-hover:-rotate-12"
@@ -107,7 +107,7 @@
         <button
           type="button"
           onclick={dismiss}
-          class="text-muted-foreground hover:text-foreground cursor-pointer text-[11px] underline-offset-4 transition-colors hover:underline"
+          class="text-muted-foreground hover:text-foreground relative inline-flex cursor-pointer items-center text-[11px] underline-offset-4 transition-colors after:absolute after:top-1/2 after:left-1/2 after:size-full after:min-h-11 after:min-w-11 after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] hover:underline"
         >
           {m.nav_ladybird_dismiss()}
         </button>
