@@ -18,7 +18,12 @@ import {
   resolveProjectDocoVersion,
 } from "$lib/server/doco-resolve";
 import { fileDeletionRequest, submitReport } from "$lib/server/moderation";
-import { pathFromSourcePath, rebuildPathInSource, parseVersionRef } from "$lib/doco-urls";
+import {
+  canonicalDocoDataPathname,
+  pathFromSourcePath,
+  rebuildPathInSource,
+  parseVersionRef,
+} from "$lib/doco-urls";
 import { resolveAuthors, type ResolvedAuthor } from "$lib/server/authors";
 import type { DocoViewData, ResolvedNavLink } from "$lib/doco/viewer-data";
 import { resolveLink, splitFragment } from "$lib/doco/resolve-link";
@@ -37,34 +42,35 @@ import { PANGO_PAGES, PANGO_SITEMAP } from "./pango/pages.ts";
 // file's `path_in_source` (subpath prefix + path + .md/.mdx) directly against
 // the joined project + git_source + doco + version rows in one query.
 
-// Cache policy (implemented in docoViewerCacheControl). The HTML is
-// session-independent (the navbar's per-user widgets hydrate from /api/session
-// client-side, see CLAUDE.md "Cache-first arch"), so the response is safe to
-// share across all readers. Two HTML cache tiers:
-//   - Full 40-char commit SHA (`...@{40-hex}`) matching a single doco row:
+// Cache policy (implemented in docoViewerCacheControl). Both HTML and
+// SvelteKit `__data.json` payloads are session-independent (the navbar's
+// per-user widgets hydrate from /api/session client-side, see CLAUDE.md
+// "Cache-first arch"), so responses are safe to share across all readers:
+//   - Full 40-char commit SHA (`...@{40-hex}`) HTML matching a single doco row:
 //     pins one immutable revision; browser + edge cache forever, no revalidation.
-//   - Latest, numeric versions, tags, short SHA prefixes, or SHAs shared by
-//     both `.md` and `.mdx` siblings: resolution can change on publish or
-//     deletion, so browsers always revalidate (max-age=0) while the edge caches
-//     for a day with 7-day SWR. Active CF cache-purge on sync accelerates latest
-//     URLs after publish.
-//
-// CRITICAL: these caches are applied to the HTML response only. SvelteKit's
-// client-side nav fetches a separate __data.json for every navigation; we
-// MUST keep that request uncached (`private, no-store`), otherwise the browser
-// cache holds stale data across version switches.
+//   - Latest, numeric versions, tags, short SHA prefixes, and SHAs shared by
+//     both `.md` and `.mdx` siblings (HTML): browsers always revalidate
+//     (`max-age=0`, never `immutable`) while the edge caches for a day with
+//     7-day SWR.
+//   - `__data.json` requests: never `immutable`; only the canonical
+//     `?x-sveltekit-invalidated=01` query string (matching `publicLatestUrls`)
+//     is edge-cached (1d + 7d SWR for latest, 5m + 1h SWR for explicit version
+//     refs). Trailing-slash or extra-query data requests stay `private, no-store`.
+//   - `setHeaders` runs strictly after all DB and rendering awaits succeed so a
+//     transient failure on `__data.json` (which SvelteKit serializes with HTTP
+//     200) can never be cached at the edge.
 
-export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }) => {
+export const load: PageServerLoad = async ({ params, request, setHeaders, isDataRequest }) => {
   // Pango's jungle gym: a dev-only markdown playground. Renders pages from local
   // files instead of the database, split across a sidebar sitemap, so markdown
   // rendering can be iterated live with one source of truth. Never reachable in
   // production. Inlined (not a helper) so the load's own return type covers it.
   if (dev && params.org === "pangos" && params.project === "jungle-gym") {
-    setHeaders({ "cache-control": isDataRequest ? DOCO_CACHE_DATA_REQUEST : "no-store" });
     // Bare /pangos/jungle-gym shows the first page; otherwise the path is the slug.
     const slug = params.path === "" ? PANGO_PAGES[0].slug : params.path;
     const page = PANGO_PAGES.find((candidate) => candidate.slug === slug);
     if (page === undefined) error(404);
+    setHeaders({ "cache-control": isDataRequest ? DOCO_CACHE_DATA_REQUEST : "no-store" });
     const now = new Date().toISOString();
     // Three authors on purpose, one per byline branch: a docolin user (links
     // to their profile), an external author with a URL (links out), and a
@@ -163,10 +169,6 @@ export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }
   if (docoRows.length !== 1) error(404);
   const doco = docoRows[0];
 
-  setHeaders({
-    "cache-control": docoViewerCacheControl(versionRef, isDataRequest, doco.matchingDocoCount),
-  });
-
   // Compute path-from-project-root for the versioned-URL form in the dropdown.
   const pathFromProjectRoot = pathFromSourcePath(doco.pathInSource ?? "", doco.subpath);
 
@@ -212,6 +214,25 @@ export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }
   const trimmedDescription = doco.description?.trim() ?? "";
   const metaDescription =
     trimmedDescription.length > 0 ? trimmedDescription : extractExcerpt(doco.bodyText) || null;
+
+  // Set cache headers only after every DB query and markdown render succeeds:
+  // SvelteKit answers failed `__data.json` loads with HTTP 200 and preserves
+  // any earlier `setHeaders`, which would edge-cache transient errors.
+  const requestUrl = new URL(request.url);
+  setHeaders({
+    "cache-control": docoViewerCacheControl(
+      versionRef,
+      isDataRequest,
+      doco.matchingDocoCount,
+      requestUrl.search,
+      requestUrl.pathname,
+      canonicalDocoDataPathname({
+        orgSlug: doco.orgSlug,
+        projectSlug: doco.projectSlug,
+        pathFromProjectRoot,
+      }),
+    ),
+  });
 
   return {
     playground: false,

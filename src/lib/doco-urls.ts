@@ -50,7 +50,7 @@ export type VersionRef =
   | { kind: "sha"; value: string }
   | { kind: "tag"; value: string };
 
-function isAllDigits(s: string): boolean {
+export function isAllDigits(s: string): boolean {
   if (s.length === 0) return false;
   for (const c of s) {
     if (c < "0" || c > "9") return false;
@@ -113,20 +113,52 @@ export function parseVersionRef(urlPath: string): {
   return { pathPart: urlPath, versionRef: null };
 }
 
+/** Encodes a doco path-from-project-root for URL pathnames using WHATWG URL
+ *  serialization (matching browsers and SvelteKit): percent-encodes `#`, `?`,
+ *  `%`, `\\`, spaces, and non-ASCII bytes while preserving URL-safe path
+ *  characters like `/`, `+`, and `@`. */
+export function encodeDocoUrlPath(rawPath: string): string {
+  const url = new URL(SITE_URL);
+  url.pathname = `/${rawPath.replaceAll("%", "%25").replaceAll("\\", "%5C")}`;
+  return url.pathname.slice(1);
+}
+
+/** Canonical de-localized SvelteKit `__data.json` pathname for a latest doco
+ *  (mirrors SvelteKit's `add_data_suffix`: `.html` -> `.html__data.json`,
+ *  all others -> `/__data.json`). Shared by `publicLatestUrls` and viewer
+ *  cache admission so sync purges and edge cache keys stay in lockstep. */
+export function canonicalDocoDataPathname(args: {
+  orgSlug: string;
+  projectSlug: string;
+  pathFromProjectRoot: string;
+}): string {
+  const encodedPath = encodeDocoUrlPath(args.pathFromProjectRoot);
+  const basePath = `/${args.orgSlug}/${args.projectSlug}/${encodedPath}`;
+  return encodedPath.endsWith(".html") ? `${basePath}__data.json` : `${basePath}/__data.json`;
+}
+
 // Public URLs for one doco across every locale paraglide is configured for.
 // Used by the cache purger so a content change invalidates every localized
-// variant of the latest URL. Versioned URLs (`...@{sha}`) are immutable and
-// never need purging.
+// HTML and canonical SvelteKit `__data.json` variant of the latest URL.
+// Mirrors SvelteKit's `add_data_suffix` rule (`.html` paths use
+// `.html__data.json`; all others use `/__data.json`). Because the root layout
+// has no `+layout.server.ts`, client navigations and hover preloads always
+// append `?x-sveltekit-invalidated=01`, and the viewer only edge-caches data
+// requests matching that exact canonical pathname and query string.
 export function publicLatestUrls(args: {
   orgSlug: string;
   projectSlug: string;
   pathFromProjectRoot: string;
 }): string[] {
+  const encodedPath = encodeDocoUrlPath(args.pathFromProjectRoot);
+  const basePath = `/${args.orgSlug}/${args.projectSlug}/${encodedPath}`;
+  const dataPath = canonicalDocoDataPathname(args);
   const urls: string[] = [];
   for (const loc of locales) {
     const prefix = loc === baseLocale ? "" : `/${loc}`;
     urls.push(
-      `${SITE_URL}${prefix}/${args.orgSlug}/${args.projectSlug}/${args.pathFromProjectRoot}`,
+      `${SITE_URL}${prefix}${basePath}`,
+      `${SITE_URL}${prefix}${dataPath}?x-sveltekit-invalidated=01`,
     );
   }
   return urls;

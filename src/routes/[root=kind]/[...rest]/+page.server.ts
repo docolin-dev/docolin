@@ -13,17 +13,9 @@ import type { SearchResponse } from "$lib/components/search/types";
 
 const SSR_LIMIT = 20;
 
-export const load: PageServerLoad = async ({ params, fetch, setHeaders, isDataRequest }) => {
+export const load: PageServerLoad = async ({ params, fetch, setHeaders }) => {
   const kindDisplay = params.rest.length > 0 ? `${params.root}/${params.rest}` : params.root;
   const kindLtree = toLtree(kindDisplay);
-
-  // Reader-independent (setup is applied client-side), so edge-cacheable. Short
-  // edge TTL since the listing changes as docos sync; no purge wired yet.
-  setHeaders({
-    "cache-control": isDataRequest
-      ? "private, no-store"
-      : "public, max-age=0, s-maxage=300, stale-while-revalidate=3600",
-  });
 
   // Default-ranked results plus the kind-subtree counts that drive the folder nav,
   // fetched alongside the kind's registry metadata in one round trip.
@@ -45,6 +37,15 @@ export const load: PageServerLoad = async ({ params, fetch, setHeaders, isDataRe
   // Registry metadata for the heading and meta description; absent for a kind
   // that has no registry row yet (the page falls back to the path segment).
   const registry = registryRows.at(0);
+
+  // Reader-independent (setup is applied client-side), so edge-cacheable once
+  // both DB and search succeed. If /api/search failed, keep the empty fallback
+  // out of shared caches.
+  setHeaders({
+    "cache-control": res.ok
+      ? "public, max-age=0, s-maxage=300, stale-while-revalidate=3600"
+      : "private, no-store",
+  });
 
   return {
     kindDisplay,

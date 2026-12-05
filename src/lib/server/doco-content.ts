@@ -1,9 +1,15 @@
-import { and, desc, eq, like } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { stringify as stringifyYaml } from "yaml";
 import { db } from "$lib/server/db";
-import { docos as docosTable, versions } from "$lib/server/db/schema";
+import { versions } from "$lib/server/db/schema";
 import { fromLtree } from "$lib/server/db/schema/types";
-import { resolveProjectBySlug, resolveDocoIdentity, getDocoHeader } from "$lib/server/doco-resolve";
+import {
+  resolveProjectBySlug,
+  resolveDocoIdentity,
+  resolveProjectDocoVersion,
+  isImmutableDocoVersion,
+  getDocoHeader,
+} from "$lib/server/doco-resolve";
 import { resolveAuthors, type ResolvedAuthor } from "$lib/server/authors";
 import {
   getThread,
@@ -16,6 +22,7 @@ import {
 import { buildDiscussionMarkdown } from "$lib/server/discussion-markdown";
 import {
   discussionRef,
+  isAllDigits,
   parseDiscussionNumber,
   parseVersionRef,
   pathFromSourcePath,
@@ -50,8 +57,13 @@ export interface DocoContent {
   versionTag: string | null;
   /** True when the request was for the latest version (no @-suffix). */
   isLatestRequest: boolean;
+  /** True when the requested ref uniquely pins one immutable 40-char SHA. */
+  isImmutableVersion: boolean;
   /** True when the source file was removed from the repo (content still valid). */
   removedFromSource: boolean;
+  /** True when the unversioned `/org/project/path` URL resolves to this doco
+   *  (live and not shadowed by a live `.md` sibling at the same stem). */
+  isCanonicalLatestIdentity: boolean;
   title: string;
   description: string | null;
   /** Display kind path, e.g. `hardware/gpu/nvidia`. */
@@ -95,83 +107,39 @@ export async function getDocoContent(
   projectSlug: string,
   pathWithRef: string,
 ): Promise<DocoContent | null> {
-  const proj = await resolveProjectBySlug(orgSlug, projectSlug);
-  if (proj === null) return null;
-
   const { pathPart, versionRef } = parseVersionRef(pathWithRef);
-  const expectedPathInSource = rebuildPathInSource(pathPart, proj.subpath);
-  const docoIdRow = await resolveDocoIdentity(proj.gitSourceId, expectedPathInSource);
-  if (docoIdRow === null) return null;
-  if (versionRef === null && docoIdRow.latestPublishedVersionId === null) return null;
 
-  const versionFilter =
-    versionRef === null
-      ? eq(versions.id, docoIdRow.latestPublishedVersionId ?? "")
-      : versionRef.kind === "number"
-        ? eq(versions.versionNumber, versionRef.value)
-        : versionRef.kind === "sha"
-          ? like(versions.commitSha, `${versionRef.value}%`)
-          : eq(versions.versionTag, versionRef.value);
-
-  // Limit 2 detects an ambiguous short SHA prefix (resolve as not-found rather
-  // than silently pick one), mirroring the viewer.
-  const rows = await db
-    .select({
-      pathInSource: docosTable.pathInSource,
-      deletedAt: docosTable.deletedAt,
-      versionId: versions.id,
-      versionNumber: versions.versionNumber,
-      commitSha: versions.commitSha,
-      versionTag: versions.versionTag,
-      title: versions.title,
-      description: versions.description,
-      kind: versions.kind,
-      type: versions.type,
-      status: versions.status,
-      language: versions.language,
-      appliesTo: versions.appliesTo,
-      difficulty: versions.difficulty,
-      timeEstimateMinMinutes: versions.timeEstimateMinMinutes,
-      timeEstimateMaxMinutes: versions.timeEstimateMaxMinutes,
-      aliases: versions.aliases,
-      references: versions.references,
-      prevLink: versions.prevLink,
-      nextLink: versions.nextLink,
-      supersededBy: versions.supersededBy,
-      bodyText: versions.bodyText,
-      frontmatterExtra: versions.frontmatterExtra,
-      authors: versions.authors,
-      verifiedCount: versions.verificationStampCount,
-      pangoScore: versions.verificationScore,
-      lastConfirmedAt: versions.verificationLastConfirmedAt,
-      publishedAt: versions.publishedAt,
-      isLatest: versions.isLatest,
-    })
-    .from(versions)
-    .innerJoin(docosTable, eq(docosTable.id, versions.docoId))
-    .where(and(eq(versions.docoId, docoIdRow.docoId), versionFilter))
-    .orderBy(desc(versions.versionNumber))
-    .limit(2);
+  // Share the viewer's version-aware CTE so historical refs owned only by a
+  // soft-deleted `.md`/`.mdx` sibling resolve identically for raw markdown and
+  // MCP reads, and out-of-range numeric refs 404 cleanly before hitting Postgres.
+  const rows = await resolveProjectDocoVersion(orgSlug, projectSlug, pathPart, versionRef);
   if (rows.length !== 1) return null;
   const v = rows[0];
 
-  const authors = await resolveAuthors(v.authors);
-  const pathFromProjectRoot = pathFromSourcePath(
-    v.pathInSource ?? expectedPathInSource,
-    proj.subpath,
-  );
+  const resolvedPathInSource = v.pathInSource ?? rebuildPathInSource(pathPart, v.subpath);
+  const pathFromProjectRoot = pathFromSourcePath(resolvedPathInSource, v.subpath);
   // The source file on the forge, pinned to this version's commit (falls back to
   // the default branch on the rare version with no recorded SHA). Mirrors the
   // viewer's "view source" button, so the pointer travels with copy / raw / MCP.
   const sourceFileUrl = forgeSourceUrl(
-    proj.repoUrl,
-    v.commitSha !== null ? { commit: v.commitSha } : { branch: proj.defaultBranch },
-    v.pathInSource ?? expectedPathInSource,
+    v.repoUrl,
+    v.commitSha !== null ? { commit: v.commitSha } : { branch: v.defaultBranch },
+    resolvedPathInSource,
   );
 
-  // Self-describing extras for the raw / MCP markdown: full version history and
-  // visible discussion counts. Parallel, since neither depends on the other.
-  const [versionList, threads] = await Promise.all([
+  // Because `docoIdentityOrderBy` ranks live rows ahead of soft-deleted ones
+  // and `.md` ahead of `.mdx`, the only live doco that can be shadowed at the
+  // bare `/org/project/path` URL is a live `.mdx` reached via an explicit `@ref`.
+  const needsCanonicalCheck =
+    versionRef !== null &&
+    v.deletedAt === null &&
+    resolvedPathInSource.toLowerCase().endsWith(".mdx");
+
+  // Self-describing extras for the raw / MCP markdown: authors, full version
+  // history, visible discussion counts, and (only for versioned `.mdx` reads)
+  // canonical identity. Parallel, since all depend only on the resolved row.
+  const [authors, versionList, threads, canonicalIdentity] = await Promise.all([
+    resolveAuthors(v.authors),
     db
       .select({
         number: versions.versionNumber,
@@ -181,22 +149,31 @@ export async function getDocoContent(
         isLatest: versions.isLatest,
       })
       .from(versions)
-      .where(eq(versions.docoId, docoIdRow.docoId))
+      .where(eq(versions.docoId, v.docoId))
       .orderBy(desc(versions.versionNumber)),
-    listThreads(docoIdRow.docoId, "all"),
+    listThreads(v.docoId, "all"),
+    needsCanonicalCheck
+      ? resolveDocoIdentity(v.gitSourceId, resolvedPathInSource)
+      : Promise.resolve(null),
   ]);
 
+  const isCanonicalLatestIdentity =
+    v.deletedAt === null &&
+    (!needsCanonicalCheck || canonicalIdentity === null || canonicalIdentity.docoId === v.docoId);
+
   return {
-    orgSlug: proj.orgSlug,
-    projectSlug: proj.projectSlug,
+    orgSlug: v.orgSlug,
+    projectSlug: v.projectSlug,
     pathFromProjectRoot,
-    docoId: docoIdRow.docoId,
+    docoId: v.docoId,
     versionId: v.versionId,
     versionNumber: v.versionNumber,
     commitSha: v.commitSha,
     versionTag: v.versionTag,
     isLatestRequest: versionRef === null,
+    isImmutableVersion: isImmutableDocoVersion(versionRef, v.matchingDocoCount),
     removedFromSource: v.deletedAt !== null,
+    isCanonicalLatestIdentity,
     title: v.title,
     description: v.description,
     kindPath: fromLtree(v.kind),
@@ -229,11 +206,20 @@ export async function getDocoContent(
   };
 }
 
-/** Short, immutable ref for a non-latest version's URL (prefer the SHA). */
+/** Short, immutable ref for a non-latest version's URL (prefer the SHA).
+ *  Extends past the first a-f hex character whenever the 7-char prefix is all
+ *  digits so `parseVersionRef` never misparses it as a numeric versionNumber. */
 export function versionSuffix(content: Pick<DocoContent, "commitSha" | "versionNumber">): string {
-  return content.commitSha !== null && content.commitSha.length > 0
-    ? content.commitSha.slice(0, SHORT_SHA_LENGTH)
-    : String(content.versionNumber);
+  if (content.commitSha !== null && content.commitSha.length >= 4) {
+    const sha = content.commitSha;
+    let end = Math.min(SHORT_SHA_LENGTH, sha.length);
+    while (end < sha.length && isAllDigits(sha.slice(0, end))) {
+      end += 1;
+    }
+    const prefix = sha.slice(0, end);
+    if (!isAllDigits(prefix)) return prefix;
+  }
+  return String(content.versionNumber);
 }
 
 /** Canonical doco URL path (with @-suffix only when a specific version was asked). */
@@ -310,9 +296,14 @@ function buildFrontmatter(content: DocoContent, baseUrl: string): Record<string,
     number: ver.number,
     published_at: isoDate(ver.publishedAt),
     pango: ver.pango,
-    url: ver.isLatest
-      ? `${baseUrl}${base}`
-      : `${baseUrl}${base}@${versionSuffix({ commitSha: ver.commitSha, versionNumber: ver.number })}`,
+    // A tombstoned sibling or a live `.mdx` shadowed by a live `.md` still has
+    // isLatest = true on its own latest version, while the unversioned URL
+    // resolves to the higher-ranked sibling at the same stem. Keep non-canonical
+    // doco history links pinned with @ref so they stay on this doco.
+    url:
+      ver.isLatest && content.isCanonicalLatestIdentity
+        ? `${baseUrl}${base}`
+        : `${baseUrl}${base}@${versionSuffix({ commitSha: ver.commitSha, versionNumber: ver.number })}`,
   }));
   generated.discussions = {
     total: content.discussions.total,

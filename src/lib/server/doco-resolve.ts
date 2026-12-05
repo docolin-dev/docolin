@@ -158,25 +158,56 @@ const MAX_PG_INT4 = 2_147_483_647;
 export const DOCO_CACHE_IMMUTABLE = "public, max-age=31536000, immutable";
 export const DOCO_CACHE_REVALIDATE =
   "public, max-age=0, s-maxage=86400, stale-while-revalidate=604800";
+export const DOCO_CACHE_VERSIONED_DATA =
+  "public, max-age=0, s-maxage=300, stale-while-revalidate=3600";
 export const DOCO_CACHE_DATA_REQUEST = "private, no-store";
+export const CANONICAL_DATA_SEARCH = "?x-sveltekit-invalidated=01";
 
-/** Cache-Control policy for the public doco viewer. Only full 40-char commit
- *  SHA refs that uniquely match a single doco row are immutable; latest URLs,
- *  numeric versions, tags, short SHA prefixes, and SHAs shared by both `.md`
- *  and `.mdx` siblings can change which row they resolve to, so they use
- *  browser-revalidating edge caching. */
-export function docoViewerCacheControl(
+/** True when a version ref uniquely pins a single immutable revision (a full
+ *  40-char commit SHA owned by exactly one doco row). Shared by the HTML viewer
+ *  and raw markdown endpoint so both apply 1-year immutable caching under the
+ *  exact same invariant. */
+export function isImmutableDocoVersion(
   versionRef: VersionRef | null,
-  isDataRequest: boolean,
   matchingDocoCount: number,
-): string {
-  if (isDataRequest) return DOCO_CACHE_DATA_REQUEST;
-  if (
+): boolean {
+  return (
     matchingDocoCount === 1 &&
     versionRef !== null &&
     versionRef.kind === "sha" &&
     versionRef.value.length === 40
-  ) {
+  );
+}
+
+/** Cache-Control policy for the public doco viewer. Full 40-char commit SHA
+ *  HTML responses matching a single doco row are immutable. SvelteKit
+ *  `__data.json` requests are edge-cached with `max-age=0` (never `immutable`)
+ *  only for the canonical `?x-sveltekit-invalidated=01` query string (matching
+ *  what `publicLatestUrls` purges); trailing-slash or extra-query variants
+ *  stay `private, no-store`, and explicit versioned data requests (not purged
+ *  on sync) use a shorter 5-minute edge TTL. */
+export function docoViewerCacheControl(
+  versionRef: VersionRef | null,
+  isDataRequest: boolean,
+  matchingDocoCount: number,
+  requestSearch: string = CANONICAL_DATA_SEARCH,
+  requestPathname?: string,
+  expectedLatestDataPathname?: string,
+): string {
+  if (isDataRequest) {
+    if (requestSearch !== CANONICAL_DATA_SEARCH) return DOCO_CACHE_DATA_REQUEST;
+    if (versionRef === null) {
+      if (
+        expectedLatestDataPathname !== undefined &&
+        requestPathname !== expectedLatestDataPathname
+      ) {
+        return DOCO_CACHE_DATA_REQUEST;
+      }
+      return DOCO_CACHE_REVALIDATE;
+    }
+    return DOCO_CACHE_VERSIONED_DATA;
+  }
+  if (isImmutableDocoVersion(versionRef, matchingDocoCount)) {
     return DOCO_CACHE_IMMUTABLE;
   }
   return DOCO_CACHE_REVALIDATE;
@@ -293,7 +324,11 @@ export async function resolveProjectDocoVersion(
       timeEstimateMaxMinutes: versions.timeEstimateMaxMinutes,
       language: versions.language,
       appliesTo: versions.appliesTo,
+      aliases: versions.aliases,
+      references: versions.references,
+      supersededBy: versions.supersededBy,
       bodyText: versions.bodyText,
+      frontmatterExtra: versions.frontmatterExtra,
       prevLink: versions.prevLink,
       nextLink: versions.nextLink,
       sitemap: versions.sitemap,
@@ -302,6 +337,7 @@ export async function resolveProjectDocoVersion(
       pangoScore: versions.verificationScore,
       lastConfirmedAt: versions.verificationLastConfirmedAt,
       publishedAt: versions.publishedAt,
+      isLatest: versions.isLatest,
     })
     .from(matchedDoco)
     .innerJoin(versions, versionJoinCondition)

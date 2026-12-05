@@ -13,6 +13,7 @@ import { LIMITS } from "$lib/limits";
 import { embedText } from "$lib/search/embed";
 import { toIsoString } from "$lib/search/serialize";
 import { pathFromSourcePath } from "$lib/doco-urls";
+import { versionSuffix } from "$lib/server/doco-content";
 import { fromLtree, toLtree } from "$lib/server/db/schema/types";
 
 // Public hybrid search. Two modes share one retrieval core: `lexical` is the
@@ -71,16 +72,6 @@ function sanitizeSnippet(raw: string): string {
   return escaped.replaceAll("&lt;mark&gt;", "<mark>").replaceAll("&lt;/mark&gt;", "</mark>");
 }
 
-// Address an older version by its short commit SHA when available (immutable and
-// canonical; the viewer resolves a 4+ hex-char prefix), falling back to the
-// version number (the viewer resolves an all-digit suffix).
-const SHORT_SHA_LENGTH = 7;
-function versionSuffix(commitSha: string | null, versionNumber: number): string {
-  return commitSha !== null && commitSha.length > 0
-    ? commitSha.slice(0, SHORT_SHA_LENGTH)
-    : String(versionNumber);
-}
-
 function buildDto(
   candidate: SearchCandidate,
   context: DocoVersionContext | undefined,
@@ -91,16 +82,19 @@ function buildDto(
   const baseHref = `/${candidate.orgSlug}/${candidate.projectSlug}/${pathFromRoot}`;
   const href =
     served !== undefined && !served.isLatest
-      ? `${baseHref}@${versionSuffix(served.commitSha, served.versionNumber)}`
+      ? `${baseHref}@${versionSuffix({ commitSha: served.commitSha, versionNumber: served.versionNumber })}`
       : baseHref;
 
-  const alternates: AlternateDto[] = (context?.alternates ?? []).map((alt) => ({
-    href: `${baseHref}@${versionSuffix(alt.commitSha, alt.versionNumber)}`,
-    label: alt.versionTag ?? versionSuffix(alt.commitSha, alt.versionNumber),
-    pangoScore: alt.verificationScore,
-    publishedAt: toIsoString(alt.publishedAt),
-    appliesTo: alt.appliesTo,
-  }));
+  const alternates: AlternateDto[] = (context?.alternates ?? []).map((alt) => {
+    const suffix = versionSuffix({ commitSha: alt.commitSha, versionNumber: alt.versionNumber });
+    return {
+      href: `${baseHref}@${suffix}`,
+      label: alt.versionTag ?? suffix,
+      pangoScore: alt.verificationScore,
+      publishedAt: toIsoString(alt.publishedAt),
+      appliesTo: alt.appliesTo,
+    };
+  });
 
   return {
     title: candidate.title,
