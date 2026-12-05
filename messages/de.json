@@ -28,6 +28,12 @@
   "nav_search": "Suchen",
   "nav_show_full_path": "Vollständigen Pfad anzeigen",
   "nav_lang_aria": "Sprache wechseln",
+  "nav_ladybird_badge": "omg du nutzt ladybird ^^",
+  "nav_ladybird_badge_short": "ladybird ^^",
+  "nav_ladybird_title": "omg du nutzt ladybird ^^",
+  "nav_ladybird_body": "Respekt, dass du das Web mit einer wirklich unabhängigen, von Grund auf neu gebauten Open-Source-Engine nutzt. Schön, dass docolin hier läuft!",
+  "nav_ladybird_dismiss": "Für diese Sitzung ausblenden",
+  "nav_ladybird_aria": "Ladybird-Browser-Easter-Egg",
 
   "browse_meta_title": "Themen entdecken · docolin",
   "browse_meta_description": "Entdecke docolin nach Themen, von Betriebssystemen, Hardware und Netzwerken bis hin zu Sicherheit, Programmierung und mehr.",
