@@ -150,7 +150,7 @@ async function orgProjects(orgId: string): Promise<ProfileProject[]> {
     .sort((a, b) => b.docoCount - a.docoCount);
 }
 
-async function userStats(userId: string, docosShown: number): Promise<UserProfileStats> {
+async function userStats(userId: string): Promise<Omit<UserProfileStats, "docos">> {
   const [discussionRows, replyRows, stampRows] = await Promise.all([
     db
       .select({ n: count() })
@@ -165,10 +165,6 @@ async function userStats(userId: string, docosShown: number): Promise<UserProfil
     db.select({ n: count() }).from(stamps).where(eq(stamps.voterUserId, userId)),
   ]);
   return {
-    // The doco list is capped at DOCO_LIMIT, so its length is the count for
-    // every realistic profile today; a "and N more" treatment can come with
-    // pagination if anyone outgrows the cap.
-    docos: docosShown,
     discussions: discussionRows[0]?.n ?? 0,
     replies: replyRows[0]?.n ?? 0,
     verifications: stampRows[0]?.n ?? 0,
@@ -178,56 +174,86 @@ async function userStats(userId: string, docosShown: number): Promise<UserProfil
 /** Loads the public profile behind /{slug}: a user (via their personal org or
  *  handle) or an org. Returns null when the slug matches neither. */
 export async function getProfile(slug: string): Promise<Profile | null> {
-  const orgRows = await db
-    .select({
-      id: orgs.id,
-      slug: orgs.slug,
-      displayName: orgs.displayName,
-      createdAt: orgs.createdAt,
-    })
-    .from(orgs)
-    // A soft-deleted org has no public profile; its frozen docos stay reachable
-    // by their own URLs, but the org directory page is gone.
-    .where(and(eq(orgs.slug, slug), isNull(orgs.deletedAt)));
-  const org = orgRows.length > 0 ? orgRows[0] : null;
+  // Round trip 1: resolve the org + its owning personal user alongside the
+  // defensive handle-only fallback in parallel. When an org exists, only a
+  // user whose personalOrgId matches that org wins (matching the shared
+  // slug namespace semantics).
+  const [orgRows, handleUserRows] = await Promise.all([
+    db
+      .select({
+        id: orgs.id,
+        slug: orgs.slug,
+        displayName: orgs.displayName,
+        createdAt: orgs.createdAt,
+        userId: users.id,
+        userHandle: users.handle,
+        userDisplayName: users.displayName,
+        userPersonalOrgId: users.personalOrgId,
+        userCreatedAt: users.createdAt,
+      })
+      .from(orgs)
+      .leftJoin(users, and(eq(users.personalOrgId, orgs.id), isNull(users.deletedAt)))
+      // A soft-deleted org has no public profile; its frozen docos stay reachable
+      // by their own URLs, but the org directory page is gone.
+      .where(and(eq(orgs.slug, slug), isNull(orgs.deletedAt)))
+      .limit(1),
+    db
+      .select({
+        id: users.id,
+        handle: users.handle,
+        displayName: users.displayName,
+        personalOrgId: users.personalOrgId,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(and(isNull(users.deletedAt), eq(users.handle, slug)))
+      .limit(1),
+  ]);
 
-  // Personal org (or, defensively, a handle without an org row) -> user profile.
-  const userRows = await db
-    .select({
-      id: users.id,
-      handle: users.handle,
-      displayName: users.displayName,
-      personalOrgId: users.personalOrgId,
-      createdAt: users.createdAt,
-    })
-    .from(users)
-    .where(
-      and(
-        isNull(users.deletedAt),
-        org === null ? eq(users.handle, slug) : eq(users.personalOrgId, org.id),
-      ),
-    );
-  const user = userRows.length > 0 ? userRows[0] : null;
+  const orgRow = orgRows.length > 0 ? orgRows[0] : null;
+  const handleUser = handleUserRows.length > 0 ? handleUserRows[0] : null;
+  const user =
+    orgRow !== null
+      ? orgRow.userId !== null && orgRow.userHandle !== null && orgRow.userCreatedAt !== null
+        ? {
+            id: orgRow.userId,
+            handle: orgRow.userHandle,
+            displayName: orgRow.userDisplayName,
+            personalOrgId: orgRow.userPersonalOrgId,
+            createdAt: orgRow.userCreatedAt,
+          }
+        : null
+      : handleUser;
 
   if (user !== null) {
-    const docoList = await userDocos(user.id, user.personalOrgId);
+    // Round trip 2: load docos and aggregate counts concurrently.
+    const [docoList, stats] = await Promise.all([
+      userDocos(user.id, user.personalOrgId),
+      userStats(user.id),
+    ]);
     return {
       variant: "user",
       handle: user.handle,
       displayName: user.displayName,
       since: user.createdAt.toISOString(),
-      stats: await userStats(user.id, docoList.length),
+      stats: {
+        // The doco list is capped at DOCO_LIMIT, so its length is the count for
+        // every realistic profile today; a "and N more" treatment can come with
+        // pagination if anyone outgrows the cap.
+        docos: docoList.length,
+        ...stats,
+      },
       docos: docoList,
     };
   }
-  if (org === null) return null;
+  if (orgRow === null) return null;
 
-  const projectList = await orgProjects(org.id);
+  const projectList = await orgProjects(orgRow.id);
   return {
     variant: "org",
-    slug: org.slug,
-    displayName: org.displayName,
-    since: org.createdAt.toISOString(),
+    slug: orgRow.slug,
+    displayName: orgRow.displayName,
+    since: orgRow.createdAt.toISOString(),
     docoCount: projectList.reduce((sum, p) => sum + p.docoCount, 0),
     projects: projectList,
   };

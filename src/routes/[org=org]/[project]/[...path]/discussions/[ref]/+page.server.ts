@@ -1,6 +1,6 @@
 import { error, fail, redirect } from "@sveltejs/kit";
 import type { Actions, PageServerLoad } from "./$types";
-import { getDocoHeader, resolveDocoIdentity, resolveProjectBySlug } from "$lib/server/doco-resolve";
+import { getDocoHeader, resolveProjectDoco } from "$lib/server/doco-resolve";
 import {
   canModerateDiscussion,
   createReply,
@@ -21,12 +21,7 @@ import { getThreadReactions, toggleReaction } from "$lib/server/reactions";
 import { isReactionEmoji } from "$lib/reactions";
 import { LIMITS, isRequestBodyTooLarge } from "$lib/limits";
 import type { ModerationTargetType } from "$lib/moderation-reasons";
-import {
-  discussionRef,
-  discussionUrls,
-  parseDiscussionNumber,
-  rebuildPathInSource,
-} from "$lib/doco-urls";
+import { discussionRef, discussionUrls, parseDiscussionNumber } from "$lib/doco-urls";
 import { purgeCacheUrls } from "$lib/sync/cache-purge";
 import { localizeHref } from "$paraglide/runtime";
 
@@ -74,16 +69,13 @@ function targetUrlFor(
 }
 
 export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }) => {
-  const proj = await resolveProjectBySlug(params.org, params.project);
-  if (proj === null) error(404);
-  const docoIdRow = await resolveDocoIdentity(
-    proj.gitSourceId,
-    rebuildPathInSource(params.path, proj.subpath),
-  );
-  if (docoIdRow === null) error(404);
-
   const number = parseDiscussionNumber(params.ref);
   if (number === null) error(404);
+
+  const resolved = await resolveProjectDoco(params.org, params.project, params.path);
+  if (resolved === null) error(404);
+  const { proj, doco: docoIdRow } = resolved;
+
   const thread = await getThread(docoIdRow.docoId, number);
   if (thread === null) error(404);
 
@@ -98,10 +90,11 @@ export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }
 
   setHeaders({ "cache-control": isDataRequest ? CACHE_DATA_REQUEST : CACHE_LATEST });
 
+  // Counts are public and identical for every reader, so they belong in the
+  // cached payload; the toggle action purges these URLs like a reply does.
+  // Loaded alongside the doco header after 404/301 checks so misses skip both.
   const [header, reactions] = await Promise.all([
     getDocoHeader(docoIdRow.latestPublishedVersionId),
-    // Counts are public and identical for every reader, so they belong in the
-    // cached payload; the toggle action purges these URLs like a reply does.
     getThreadReactions(thread.id),
   ]);
 
@@ -129,15 +122,11 @@ async function actionContext(
   params: { org: string; project: string; path: string; ref: string },
   user: { id: string; isPlatformAdmin: boolean },
 ): Promise<ActionContext | null> {
-  const proj = await resolveProjectBySlug(params.org, params.project);
-  if (proj === null) return null;
-  const docoIdRow = await resolveDocoIdentity(
-    proj.gitSourceId,
-    rebuildPathInSource(params.path, proj.subpath),
-  );
-  if (docoIdRow === null) return null;
   const number = parseDiscussionNumber(params.ref);
   if (number === null) return null;
+  const resolved = await resolveProjectDoco(params.org, params.project, params.path);
+  if (resolved === null) return null;
+  const { proj, doco: docoIdRow } = resolved;
   const disc = await getDiscussionRef(docoIdRow.docoId, number);
   if (disc === null) return null;
   const canModerate = canModerateDiscussion({

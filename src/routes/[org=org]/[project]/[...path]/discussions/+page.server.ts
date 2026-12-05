@@ -1,8 +1,7 @@
 import { error } from "@sveltejs/kit";
 import type { PageServerLoad } from "./$types";
-import { getDocoHeader, resolveDocoIdentity, resolveProjectBySlug } from "$lib/server/doco-resolve";
+import { getDocoHeader, resolveProjectDoco } from "$lib/server/doco-resolve";
 import { listThreads, type ThreadFilter } from "$lib/server/discussions";
-import { rebuildPathInSource } from "$lib/doco-urls";
 
 // Per-doco discussion list (the doco's "issues tab"). Public content rendered
 // server-side and edge-cached like the doco viewer, so the HTML is identical
@@ -22,20 +21,19 @@ function parseFilter(raw: string | null): ThreadFilter {
 }
 
 export const load: PageServerLoad = async ({ params, url, setHeaders, isDataRequest }) => {
-  const proj = await resolveProjectBySlug(params.org, params.project);
-  if (proj === null) error(404);
-  const expectedPathInSource = rebuildPathInSource(params.path, proj.subpath);
-  const docoIdRow = await resolveDocoIdentity(proj.gitSourceId, expectedPathInSource);
-  if (docoIdRow === null) error(404);
+  const resolved = await resolveProjectDoco(params.org, params.project, params.path);
+  if (resolved === null) error(404);
+  const { proj, doco: docoIdRow } = resolved;
 
   setHeaders({ "cache-control": isDataRequest ? CACHE_DATA_REQUEST : CACHE_LATEST });
 
   const filter = parseFilter(url.searchParams.get("status"));
 
-  // Doco title + kind for the page's context header and navbar breadcrumb.
-  const header = await getDocoHeader(docoIdRow.latestPublishedVersionId);
-
-  const threads = await listThreads(docoIdRow.docoId, filter);
+  // Doco title + kind and the thread list are independent; load in parallel.
+  const [header, threads] = await Promise.all([
+    getDocoHeader(docoIdRow.latestPublishedVersionId),
+    listThreads(docoIdRow.docoId, filter),
+  ]);
 
   return {
     org: { slug: proj.orgSlug, displayName: proj.orgDisplayName },

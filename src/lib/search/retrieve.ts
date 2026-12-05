@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
-import { db } from "$lib/server/db";
+import { db, executeWithSessionSetting } from "$lib/server/db";
 import { versions } from "$lib/server/db/schema";
 import { DEFAULT_SCORING_CONFIG } from "$lib/verification/score";
 import { EXAMPLE_KIND_ROOT } from "$lib/sync/frontmatter-schema";
@@ -174,90 +174,95 @@ export async function searchGuides(input: SearchInput): Promise<SearchCandidate[
     AND (${minPango}::int IS NULL OR v.verification_score >= ${minPango}::int)
   `;
 
-  const result = (await db.transaction(async (tx) => {
-    // SET LOCAL scopes the HNSW effort to this transaction, so it applies on the
-    // pooled connection without leaking to the next caller.
-    await tx.execute(sql`SET LOCAL hnsw.ef_search = ${sql.raw(String(HNSW_EF_SEARCH))}`);
-    return tx.execute(sql`
-      WITH tsq AS (SELECT websearch_to_tsquery(${cfg}::regconfig, ${q}) AS query),
-      lexical AS (
-        SELECT v.id,
-               row_number() OVER (
-                 ORDER BY ts_rank_cd(v.search_tsv, (SELECT query FROM tsq)) DESC
-               ) AS rnk
-        FROM versions v
-        WHERE ${facets} AND ${q} <> '' AND v.search_tsv @@ (SELECT query FROM tsq)
-        ORDER BY ts_rank_cd(v.search_tsv, (SELECT query FROM tsq)) DESC
-        LIMIT ${sql.raw(String(CANDIDATE_POOL))}
-      ),
-      semantic AS (
-        SELECT v.id,
-               row_number() OVER (ORDER BY v.embedding <=> ${qvecLiteral}::vector) AS rnk
-        FROM versions v
-        WHERE ${facets} AND ${qvecLiteral}::text IS NOT NULL AND v.embedding IS NOT NULL
-        ORDER BY v.embedding <=> ${qvecLiteral}::vector
-        LIMIT ${sql.raw(String(CANDIDATE_POOL))}
-      ),
-      fused AS (
-        SELECT COALESCE(l.id, s.id) AS id,
-               ${sql.raw(String(RRF_LEXICAL_WEIGHT))} * COALESCE(1.0 / (${sql.raw(String(RRF_K))} + l.rnk), 0)
-             + ${sql.raw(String(RRF_SEMANTIC_WEIGHT))} * COALESCE(1.0 / (${sql.raw(String(RRF_K))} + s.rnk), 0) AS rrf
-        FROM lexical l FULL OUTER JOIN semantic s ON l.id = s.id
-      ),
-      cand AS (
-        -- Query path: the fused RRF set. Browse path (empty query): every latest
-        -- version matching the facets, with rrf 0 so a business sort orders them.
-        -- The guards make exactly one arm non-empty for a given request.
-        SELECT id, rrf FROM fused
-        UNION ALL
-        SELECT v.id, ${sql.raw(String(BROWSE_RANK_BASE))}::double precision AS rrf
-        FROM versions v
-        WHERE ${facets} AND ${q} = ''
-      )
-      SELECT
-        v.doco_id AS "docoId",
-        v.id AS "versionId",
-        v.kind::text AS "kind",
-        v.type AS "type",
-        v.title AS "title",
-        v.description AS "description",
-        v.applies_to AS "appliesTo",
-        v.language AS "language",
-        v.status AS "status",
-        v.verification_score AS "verificationScore",
-        v.verification_ranking_score AS "verificationRankingScore",
-        v.verification_last_confirmed_at AS "verificationLastConfirmedAt",
-        v.published_at AS "publishedAt",
-        o.slug AS "orgSlug",
-        p.slug AS "projectSlug",
-        d.path_in_source AS "pathInSource",
-        gs.subpath AS "subpath",
-        ts_headline(${cfg}::regconfig, COALESCE(v.description, v.title), (SELECT query FROM tsq),
-          'StartSel=<mark>, StopSel=</mark>, MaxFragments=1, MaxWords=26, MinWords=10') AS "snippet",
-        (
-          cand.rrf
-          * (1 + 0.5 * (COALESCE(v.verification_ranking_score, ${sql.raw(String(RANKING_PRIOR_FALLBACK))}) / 1000.0))
-          -- Status weight: deprecated guides are still findable (so the reader
-          -- can follow superseded_by), but ranked under stable + needs-update so
-          -- a current guide on the same topic wins. Same weight as draft.
-          * CASE v.status
-              WHEN 'stable' THEN 1.0 WHEN 'needs-update' THEN 0.85 WHEN 'draft' THEN 0.70 WHEN 'deprecated' THEN 0.70 ELSE 1.0 END
-          * (1 + 0.15 * exp(
-              -extract(epoch FROM now() - COALESCE(v.verification_last_confirmed_at, v.published_at)) / (180 * 86400)))
-          * CASE WHEN ${readerParam}::text[] IS NOT NULL AND v.applies_to && ${readerParam}::text[]
-                 THEN 1.20 ELSE 1.0 END
-        )::double precision AS "finalScore"
-      FROM cand
-      JOIN versions v ON v.id = cand.id
-      JOIN docos d ON d.id = v.doco_id
-      JOIN projects p ON p.id = d.project_id
-      JOIN orgs o ON o.id = p.owner_org_id
-      LEFT JOIN git_sources gs ON gs.id = d.git_source_id
-      WHERE d.deleted_at IS NULL
-      ORDER BY ${sql.raw(SORT_CLAUSES[sort])}
-      LIMIT ${sql.raw(String(limit))} OFFSET ${sql.raw(String(offset))}
-    `);
-  })) as unknown as { rows: SearchCandidate[] };
+  const searchQuery = sql`
+    WITH tsq AS (SELECT websearch_to_tsquery(${cfg}::regconfig, ${q}) AS query),
+    lexical AS (
+      SELECT v.id,
+             row_number() OVER (
+               ORDER BY ts_rank_cd(v.search_tsv, (SELECT query FROM tsq)) DESC
+             ) AS rnk
+      FROM versions v
+      WHERE ${facets} AND ${q} <> '' AND v.search_tsv @@ (SELECT query FROM tsq)
+      ORDER BY ts_rank_cd(v.search_tsv, (SELECT query FROM tsq)) DESC
+      LIMIT ${sql.raw(String(CANDIDATE_POOL))}
+    ),
+    semantic AS (
+      SELECT v.id,
+             row_number() OVER (ORDER BY v.embedding <=> ${qvecLiteral}::vector) AS rnk
+      FROM versions v
+      WHERE ${facets} AND ${qvecLiteral}::text IS NOT NULL AND v.embedding IS NOT NULL
+      ORDER BY v.embedding <=> ${qvecLiteral}::vector
+      LIMIT ${sql.raw(String(CANDIDATE_POOL))}
+    ),
+    fused AS (
+      SELECT COALESCE(l.id, s.id) AS id,
+             ${sql.raw(String(RRF_LEXICAL_WEIGHT))} * COALESCE(1.0 / (${sql.raw(String(RRF_K))} + l.rnk), 0)
+           + ${sql.raw(String(RRF_SEMANTIC_WEIGHT))} * COALESCE(1.0 / (${sql.raw(String(RRF_K))} + s.rnk), 0) AS rrf
+      FROM lexical l FULL OUTER JOIN semantic s ON l.id = s.id
+    ),
+    cand AS (
+      -- Query path: the fused RRF set. Browse path (empty query): every latest
+      -- version matching the facets, with rrf 0 so a business sort orders them.
+      -- The guards make exactly one arm non-empty for a given request.
+      SELECT id, rrf FROM fused
+      UNION ALL
+      SELECT v.id, ${sql.raw(String(BROWSE_RANK_BASE))}::double precision AS rrf
+      FROM versions v
+      WHERE ${facets} AND ${q} = ''
+    )
+    SELECT
+      v.doco_id AS "docoId",
+      v.id AS "versionId",
+      v.kind::text AS "kind",
+      v.type AS "type",
+      v.title AS "title",
+      v.description AS "description",
+      v.applies_to AS "appliesTo",
+      v.language AS "language",
+      v.status AS "status",
+      v.verification_score AS "verificationScore",
+      v.verification_ranking_score AS "verificationRankingScore",
+      v.verification_last_confirmed_at AS "verificationLastConfirmedAt",
+      v.published_at AS "publishedAt",
+      o.slug AS "orgSlug",
+      p.slug AS "projectSlug",
+      d.path_in_source AS "pathInSource",
+      gs.subpath AS "subpath",
+      ts_headline(${cfg}::regconfig, COALESCE(v.description, v.title), (SELECT query FROM tsq),
+        'StartSel=<mark>, StopSel=</mark>, MaxFragments=1, MaxWords=26, MinWords=10') AS "snippet",
+      (
+        cand.rrf
+        * (1 + 0.5 * (COALESCE(v.verification_ranking_score, ${sql.raw(String(RANKING_PRIOR_FALLBACK))}) / 1000.0))
+        -- Status weight: deprecated guides are still findable (so the reader
+        -- can follow superseded_by), but ranked under stable + needs-update so
+        -- a current guide on the same topic wins. Same weight as draft.
+        * CASE v.status
+            WHEN 'stable' THEN 1.0 WHEN 'needs-update' THEN 0.85 WHEN 'draft' THEN 0.70 WHEN 'deprecated' THEN 0.70 ELSE 1.0 END
+        * (1 + 0.15 * exp(
+            -extract(epoch FROM now() - COALESCE(v.verification_last_confirmed_at, v.published_at)) / (180 * 86400)))
+        * CASE WHEN ${readerParam}::text[] IS NOT NULL AND v.applies_to && ${readerParam}::text[]
+               THEN 1.20 ELSE 1.0 END
+      )::double precision AS "finalScore"
+    FROM cand
+    JOIN versions v ON v.id = cand.id
+    JOIN docos d ON d.id = v.doco_id
+    JOIN projects p ON p.id = d.project_id
+    JOIN orgs o ON o.id = p.owner_org_id
+    LEFT JOIN git_sources gs ON gs.id = d.git_source_id
+    WHERE d.deleted_at IS NULL
+    ORDER BY ${sql.raw(SORT_CLAUSES[sort])}
+    LIMIT ${sql.raw(String(limit))} OFFSET ${sql.raw(String(offset))}
+  `;
+
+  // Only semantic queries touch the HNSW index, so browse and lexical-only
+  // requests run as a plain single-RTT query without setting hnsw.ef_search.
+  // Hybrid queries batch SET LOCAL + SELECT into one HTTP transaction.
+  const result = (input.qvec === null
+    ? await db.execute(searchQuery)
+    : await executeWithSessionSetting(
+        sql`SET LOCAL hnsw.ef_search = ${sql.raw(String(HNSW_EF_SEARCH))}`,
+        searchQuery,
+      )) as unknown as { rows: SearchCandidate[] };
 
   return result.rows;
 }
