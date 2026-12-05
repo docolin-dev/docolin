@@ -694,26 +694,49 @@ describe("createDataPrefetchCache", () => {
     expect(cache.shouldSkipWarm(url)).toBe(false);
   });
 
-  it("aborts stalled background warms when warmTimeoutMs expires so concurrency slots recover", async () => {
-    let aborted = false;
-    const baseFetch = (_input: string | URL | Request, init?: RequestInit): Promise<Response> =>
-      new Promise<Response>((_resolve, reject) => {
+  it("aborts unjoined stalled background warms on warmTimeoutMs but lets joined clicks finish", async () => {
+    let calls = 0;
+    let abortedCount = 0;
+    let releaseJoined!: (res: Response) => void;
+
+    const baseFetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      calls += 1;
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return new Promise<Response>((resolve, reject) => {
+        if (url.includes("/joined/")) {
+          releaseJoined = resolve;
+        }
         init?.signal?.addEventListener("abort", () => {
-          aborted = true;
+          abortedCount += 1;
           reject(new DOMException("Aborted", "AbortError"));
         });
       });
+    };
 
     const cache = createDataPrefetchCache({
       baseFetch,
       origin: ORIGIN,
       warmTimeoutMs: 20,
     });
-    const url = `${ORIGIN}/docolin/docolin/hung/__data.json?x-sveltekit-invalidated=01`;
+    const hungUrl = `${ORIGIN}/docolin/docolin/hung/__data.json?x-sveltekit-invalidated=01`;
+    const joinedUrl = `${ORIGIN}/docolin/docolin/joined/__data.json?x-sveltekit-invalidated=01`;
 
-    await cache.warm(url);
-    expect(aborted).toBe(true);
-    expect(cache.has(url)).toBe(false);
+    // Unjoined warm times out and clears inFlight.
+    await cache.warm(hungUrl);
+    expect(abortedCount).toBe(1);
+    expect(cache.has(hungUrl)).toBe(false);
+
+    // Joined warm must NOT abort at warmTimeoutMs so foreground clicks never restart.
+    const warmPromise = cache.warm(joinedUrl);
+    const clickPromise = cache.fetch(joinedUrl, {});
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    expect(abortedCount).toBe(1);
+    expect(calls).toBe(2);
+
+    releaseJoined(publicJsonResponse('{"slowButJoined":true}'));
+    const [clickRes] = await Promise.all([clickPromise, warmPromise]);
+    expect(calls).toBe(2);
+    expect(await clickRes.text()).toBe('{"slowButJoined":true}');
   });
 
   it("isolates same-origin mutations, deduplicates invalidated waiters onto newer post-mutation GETs, and cancels stale handoffs cleanly", async () => {

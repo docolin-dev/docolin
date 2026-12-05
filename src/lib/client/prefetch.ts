@@ -682,20 +682,6 @@ export function createDataPrefetchCache(options: DataPrefetchCacheOptions): Data
     if (getFresh(key) !== null || inFlight.has(key) || isNegativelyCached(key)) return;
 
     const startEpoch = epoch;
-    const controller =
-      warmTimeoutMs > 0 && typeof AbortController === "function" ? new AbortController() : null;
-    const timeoutId =
-      controller !== null
-        ? setTimeout(() => {
-            controller.abort();
-          }, warmTimeoutMs)
-        : null;
-    const init = {
-      credentials: "same-origin",
-      priority: "low",
-      ...(controller !== null ? { signal: controller.signal } : {}),
-    } as RequestInit;
-
     const entry: InFlightEntry = {
       epoch: startEpoch,
       waiters: 0,
@@ -703,6 +689,22 @@ export function createDataPrefetchCache(options: DataPrefetchCacheOptions): Data
       settled: false,
       promise: Promise.resolve({ snapshot: null, handoff: null }),
     };
+
+    const controller =
+      warmTimeoutMs > 0 && typeof AbortController === "function" ? new AbortController() : null;
+    const timeoutId =
+      controller !== null
+        ? setTimeout(() => {
+            if (entry.waiters === 0 || startEpoch !== epoch) {
+              controller.abort();
+            }
+          }, warmTimeoutMs)
+        : null;
+    const init = {
+      credentials: "same-origin",
+      priority: "low",
+      ...(controller !== null ? { signal: controller.signal } : {}),
+    } as RequestInit;
 
     const promise = baseFetch(key, init)
       .then(async (res): Promise<InFlightOutcome> => {
