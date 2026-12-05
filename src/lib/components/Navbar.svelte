@@ -9,6 +9,7 @@
   import Bot from "@lucide/svelte/icons/bot";
   import Github from "$lib/components/icons/Github.svelte";
   import InboxBell from "$lib/components/InboxBell.svelte";
+  import LadybirdBadge from "$lib/components/LadybirdBadge.svelte";
   import LanguageSwitcher from "$lib/components/LanguageSwitcher.svelte";
   import ThemeToggle from "$lib/components/ThemeToggle.svelte";
   import { SITE_REPO } from "$lib/site";
@@ -97,15 +98,18 @@
     <nav
       class="grid grid-cols-[1fr_auto] items-center gap-4 px-4 py-2 sm:px-6 md:grid-cols-[1fr_auto_1fr]"
     >
-      <a
-        href={localizeHref("/")}
-        class="flex items-center gap-2 justify-self-start text-base font-semibold tracking-tight whitespace-nowrap"
-      >
-        <span>docolin</span>
-        <span class="text-muted-foreground/60 hidden text-xs font-normal tracking-wide sm:inline">
-          pre-alpha
-        </span>
-      </a>
+      <div class="flex items-center gap-2.5 justify-self-start">
+        <a
+          href={localizeHref("/")}
+          class="flex items-center gap-2 text-base font-semibold tracking-tight whitespace-nowrap"
+        >
+          <span>docolin</span>
+          <span class="text-muted-foreground/60 hidden text-xs font-normal tracking-wide sm:inline">
+            pre-alpha
+          </span>
+        </a>
+        <LadybirdBadge />
+      </div>
 
       <div class="hidden items-center gap-1 justify-self-center text-sm md:flex">
         <a

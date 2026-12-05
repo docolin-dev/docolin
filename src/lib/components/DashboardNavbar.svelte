@@ -6,6 +6,7 @@
   import AccountMenu from "$lib/components/AccountMenu.svelte";
   import MobileNavMenu from "$lib/components/MobileNavMenu.svelte";
   import InboxBell from "$lib/components/InboxBell.svelte";
+  import LadybirdBadge from "$lib/components/LadybirdBadge.svelte";
   import LanguageSwitcher from "$lib/components/LanguageSwitcher.svelte";
   import ThemeToggle from "$lib/components/ThemeToggle.svelte";
   import { commandPalette } from "$lib/client/command-palette.svelte";
@@ -137,6 +138,7 @@
         <Search class="size-4" />
       </button>
       <div class="flex min-h-9 min-w-11 items-center justify-end gap-1.5 md:min-w-48">
+        <LadybirdBadge compact align="end" />
         <div class="hidden md:block">
           <InboxBell />
         </div>
