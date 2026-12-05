@@ -92,7 +92,7 @@
   );
 </script>
 
-<header class="fixed top-0 right-0 left-0 z-50" style={headerStyle}>
+<header data-prefetch-scope="navbar" class="fixed top-0 right-0 left-0 z-50" style={headerStyle}>
   <div class="border-foreground/12 relative mx-auto w-full backdrop-blur-md" style={containerStyle}>
     <nav
       class="grid grid-cols-[1fr_auto] items-center gap-4 px-4 py-2 sm:px-6 md:grid-cols-[1fr_auto_1fr]"

@@ -231,6 +231,7 @@
 
 <header
   id="top"
+  data-prefetch-scope="navbar"
   class="border-foreground/10 fixed top-0 right-0 left-0 z-40 border-b transition-[background-color,backdrop-filter] duration-200 {atBottom
     ? 'bg-background'
     : 'bg-background/85 backdrop-blur-md'}"

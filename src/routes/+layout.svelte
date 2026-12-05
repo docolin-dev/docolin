@@ -6,11 +6,12 @@
   import SearchCommand from "$lib/components/SearchCommand.svelte";
   import LeaveGuard from "$lib/components/LeaveGuard.svelte";
   import { onMount } from "svelte";
-  import { afterNavigate } from "$app/navigation";
+  import { afterNavigate, beforeNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { baseLocale, deLocalizeUrl, localizeUrl, locales } from "$paraglide/runtime";
   import { SITE_URL } from "$lib/site";
   import { refreshSession } from "$lib/client/session.svelte";
+  import { setupPagePrefetcher, type PagePrefetchController } from "$lib/client/prefetch";
   import { browser } from "$app/environment";
   // ?url asks Vite for the asset's final hashed URL string. The latin range
   // covers EN + DE traffic (umlauts and ß live in U+0000-00FF); the ext and
@@ -27,9 +28,15 @@
   // the worker), so it can be null on the first navigation; onMount does the
   // initial render once the module resolves.
   let markdown: typeof import("$lib/markdown/hydrate") | null = null;
+  let prefetcher: PagePrefetchController | null = null;
+
+  beforeNavigate(() => {
+    prefetcher?.cancelPendingQueue();
+  });
 
   afterNavigate(() => {
     markdown?.enhanceRenderedMarkdown();
+    prefetcher?.scheduleForCurrentPage();
   });
 
   // Session lives client-side so public HTML can be edge-cached without
@@ -47,6 +54,8 @@
     // drops the browser-only libraries from the SSR/worker build.
     let teardownMarkdown: (() => void) | undefined;
     if (browser) {
+      prefetcher = setupPagePrefetcher();
+      prefetcher.scheduleForCurrentPage();
       void import("$lib/markdown/hydrate").then((mod) => {
         markdown = mod;
         teardownMarkdown = mod.setupMarkdownHydration();
@@ -57,6 +66,8 @@
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       teardownMarkdown?.();
+      prefetcher?.teardown();
+      prefetcher = null;
     };
   });
 
