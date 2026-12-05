@@ -1,5 +1,5 @@
 import { error, fail } from "@sveltejs/kit";
-import { and, desc, eq, like } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { dev } from "$app/environment";
 import type { Actions, PageServerLoad } from "./$types";
 import { db } from "$lib/server/db";
@@ -11,7 +11,12 @@ import {
   extractReadingMinutes,
   extractExcerpt,
 } from "$lib/server/markdown";
-import { resolveDocoIdentity, resolveProjectBySlug } from "$lib/server/doco-resolve";
+import {
+  DOCO_CACHE_DATA_REQUEST,
+  docoViewerCacheControl,
+  resolveProjectBySlug,
+  resolveProjectDocoVersion,
+} from "$lib/server/doco-resolve";
 import { fileDeletionRequest, submitReport } from "$lib/server/moderation";
 import { pathFromSourcePath, rebuildPathInSource, parseVersionRef } from "$lib/doco-urls";
 import { resolveAuthors, type ResolvedAuthor } from "$lib/server/authors";
@@ -28,32 +33,26 @@ import { PANGO_PAGES, PANGO_SITEMAP } from "./pango/pages.ts";
 // Public doco viewer. URL shape per docs/frontmatter-format.md:
 //   /{org-or-user}/{project}/{path-from-project-root}
 //
-// The `path` rest parameter captures `path-from-project-root`. We rebuild
-// the file's original `path_in_source` (subpath prefix + path + .md) and
-// look it up against the doco identity row.
+// The `path` rest parameter captures `path-from-project-root`. We match the
+// file's `path_in_source` (subpath prefix + path + .md/.mdx) directly against
+// the joined project + git_source + doco + version rows in one query.
 
-// Cache policy. The HTML is session-independent (the navbar's per-user widgets
-// hydrate from /api/session client-side, see CLAUDE.md "Cache-first arch"), so
-// the response is safe to share across all readers. Two URL shapes:
-//   - Versioned (`...@{sha-or-versionNumber}`): bytes for that exact ref never
-//     change. Browser + edge cache forever, no revalidation.
-//   - Latest: browser always revalidates (max-age=0) so authors see their own
-//     push instantly; the edge caches for a day, then keeps serving stale for
-//     a week while it refreshes in the background. Active CF cache-purge on
-//     sync (see $lib/sync/cache-purge) accelerates the happy path so the next
-//     reader hits a fresh function invocation right after publish. SWR is the
-//     safety net for purge failures.
+// Cache policy (implemented in docoViewerCacheControl). The HTML is
+// session-independent (the navbar's per-user widgets hydrate from /api/session
+// client-side, see CLAUDE.md "Cache-first arch"), so the response is safe to
+// share across all readers. Two HTML cache tiers:
+//   - Full 40-char commit SHA (`...@{40-hex}`) matching a single doco row:
+//     pins one immutable revision; browser + edge cache forever, no revalidation.
+//   - Latest, numeric versions, tags, short SHA prefixes, or SHAs shared by
+//     both `.md` and `.mdx` siblings: resolution can change on publish or
+//     deletion, so browsers always revalidate (max-age=0) while the edge caches
+//     for a day with 7-day SWR. Active CF cache-purge on sync accelerates latest
+//     URLs after publish.
 //
 // CRITICAL: these caches are applied to the HTML response only. SvelteKit's
 // client-side nav fetches a separate __data.json for every navigation; we
-// MUST keep that request uncached. Otherwise the browser cache holds the
-// data forever (immutable) and SvelteKit can't get fresh data on subsequent
-// version switches, the page locks on whatever version was first served.
-// `event.isDataRequest` lets us distinguish the two response types from the
-// same load function and apply the right header to each.
-const CACHE_VERSIONED = "public, max-age=31536000, immutable";
-const CACHE_LATEST = "public, max-age=0, s-maxage=86400, stale-while-revalidate=604800";
-const CACHE_DATA_REQUEST = "private, no-store";
+// MUST keep that request uncached (`private, no-store`), otherwise the browser
+// cache holds stale data across version switches.
 
 export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }) => {
   // Pango's jungle gym: a dev-only markdown playground. Renders pages from local
@@ -61,7 +60,7 @@ export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }
   // rendering can be iterated live with one source of truth. Never reachable in
   // production. Inlined (not a helper) so the load's own return type covers it.
   if (dev && params.org === "pangos" && params.project === "jungle-gym") {
-    setHeaders({ "cache-control": isDataRequest ? CACHE_DATA_REQUEST : "no-store" });
+    setHeaders({ "cache-control": isDataRequest ? DOCO_CACHE_DATA_REQUEST : "no-store" });
     // Bare /pangos/jungle-gym shows the first page; otherwise the path is the slug.
     const slug = params.path === "" ? PANGO_PAGES[0].slug : params.path;
     const page = PANGO_PAGES.find((candidate) => candidate.slug === slug);
@@ -143,109 +142,65 @@ export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }
     } satisfies DocoViewData;
   }
 
-  // Find project + source for the (org, project) URL pair. Native projects
-  // have no git_source row, handled as 404 for v1 since native rendering
-  // isn't built yet.
-  const proj = await resolveProjectBySlug(params.org, params.project);
-  if (proj === null) error(404);
-
   // Optional @-suffix selects a specific version: `path@123` for a numeric
   // versionNumber, `path@abc1234` (4+ hex chars) for a commit SHA prefix.
   // Truncated SHAs are allowed as long as exactly one version matches.
   const { pathPart, versionRef } = parseVersionRef(params.path);
-  const expectedPathInSource = rebuildPathInSource(pathPart, proj.subpath);
 
-  setHeaders({
-    "cache-control": isDataRequest
-      ? CACHE_DATA_REQUEST
-      : versionRef === null
-        ? CACHE_LATEST
-        : CACHE_VERSIONED,
-  });
+  // Round trip 1: resolve org + project + git_source + one deterministic doco
+  // identity (CTE) + requested version in one query. Latest URLs require
+  // versions.docoId = docoId AND versions.id = latestPublishedVersionId;
+  // versioned URLs fetch up to 2 rows to reject ambiguous short SHA prefixes.
+  const docoRows = await resolveProjectDocoVersion(
+    params.org,
+    params.project,
+    pathPart,
+    versionRef,
+  );
 
-  // Resolve the doco identity row up front so the version filter can scope
-  // commit-SHA prefix matching to a single doco's history. Without this scope,
-  // a short prefix could collide across the project.
-  const docoIdRow = await resolveDocoIdentity(proj.gitSourceId, expectedPathInSource);
-  if (docoIdRow === null) error(404);
-
-  // latestPublishedVersionId is nullable in the schema but always set after
-  // a successful sync; treat missing as a 404 rather than failing the query.
-  if (versionRef === null && docoIdRow.latestPublishedVersionId === null) error(404);
-  const versionFilter =
-    versionRef === null
-      ? eq(versions.id, docoIdRow.latestPublishedVersionId ?? "")
-      : versionRef.kind === "number"
-        ? eq(versions.versionNumber, versionRef.value)
-        : versionRef.kind === "sha"
-          ? like(versions.commitSha, `${versionRef.value}%`)
-          : eq(versions.versionTag, versionRef.value);
-
-  // Limit 2: enough to detect ambiguity for short SHA prefixes.
-  const docoRows = await db
-    .select({
-      docoId: docosTable.id,
-      pathInSource: docosTable.pathInSource,
-      deletedAt: docosTable.deletedAt,
-      versionId: versions.id,
-      versionNumber: versions.versionNumber,
-      commitSha: versions.commitSha,
-      versionTag: versions.versionTag,
-      title: versions.title,
-      description: versions.description,
-      kind: versions.kind,
-      type: versions.type,
-      status: versions.status,
-      difficulty: versions.difficulty,
-      timeEstimateMinMinutes: versions.timeEstimateMinMinutes,
-      timeEstimateMaxMinutes: versions.timeEstimateMaxMinutes,
-      language: versions.language,
-      appliesTo: versions.appliesTo,
-      bodyText: versions.bodyText,
-      prevLink: versions.prevLink,
-      nextLink: versions.nextLink,
-      sitemap: versions.sitemap,
-      authors: versions.authors,
-      verifiedCount: versions.verificationStampCount,
-      pangoScore: versions.verificationScore,
-      lastConfirmedAt: versions.verificationLastConfirmedAt,
-      publishedAt: versions.publishedAt,
-    })
-    .from(versions)
-    .innerJoin(docosTable, eq(docosTable.id, versions.docoId))
-    .where(and(eq(versions.docoId, docoIdRow.docoId), versionFilter))
-    .orderBy(desc(versions.versionNumber))
-    .limit(2);
-  // 0 rows = no such version. 2 rows = ambiguous SHA prefix; ask for more
-  // characters by 404-ing rather than silently picking one.
+  // 0 rows = missing project, doco, or version. 2 rows on a versioned URL =
+  // ambiguous SHA prefix; ask for more characters by 404-ing.
   if (docoRows.length !== 1) error(404);
   const doco = docoRows[0];
 
-  // Author resolution: handle-form entries stored as {userId} need the live
-  // displayName + handle joined in. External-form entries already carry their
-  // own name/url and pass through.
-  const resolvedAuthors = await resolveAuthors(doco.authors);
-
-  // Version list for the dropdown. Sorted newest-first. Pre-alpha: the
-  // versioned URL route doesn't exist yet so non-current items 404 when
-  // clicked; intentional and forward-compatible.
-  const versionRows = await db
-    .select({
-      versionNumber: versions.versionNumber,
-      commitSha: versions.commitSha,
-      versionTag: versions.versionTag,
-      publishedAt: versions.publishedAt,
-      verifiedCount: versions.verificationStampCount,
-      pangoScore: versions.verificationScore,
-    })
-    .from(versions)
-    .where(eq(versions.docoId, doco.docoId))
-    .orderBy(desc(versions.versionNumber));
+  setHeaders({
+    "cache-control": docoViewerCacheControl(versionRef, isDataRequest, doco.matchingDocoCount),
+  });
 
   // Compute path-from-project-root for the versioned-URL form in the dropdown.
-  const pathFromProjectRoot = pathFromSourcePath(doco.pathInSource ?? "", proj.subpath);
+  const pathFromProjectRoot = pathFromSourcePath(doco.pathInSource ?? "", doco.subpath);
 
-  const bodyHtml = await renderMarkdown(doco.bodyText, doco.language);
+  const navCtx: NavLinkContext = {
+    orgSlug: doco.orgSlug,
+    projectSlug: doco.projectSlug,
+    gitSourceId: doco.gitSourceId,
+    subpath: doco.subpath,
+    currentPathInSource: doco.pathInSource ?? "",
+    repoUrl: doco.repoUrl,
+    commitSha: doco.commitSha,
+    defaultBranch: doco.defaultBranch,
+  };
+
+  // Round trip 2: all remaining DB lookups (authors, version dropdown, batched
+  // prev/next targets) run in parallel alongside markdown rendering.
+  const [resolvedAuthors, versionRows, [prevNav, nextNav], bodyHtml] = await Promise.all([
+    resolveAuthors(doco.authors),
+    db
+      .select({
+        versionNumber: versions.versionNumber,
+        commitSha: versions.commitSha,
+        versionTag: versions.versionTag,
+        publishedAt: versions.publishedAt,
+        verifiedCount: versions.verificationStampCount,
+        pangoScore: versions.verificationScore,
+      })
+      .from(versions)
+      .where(eq(versions.docoId, doco.docoId))
+      .orderBy(desc(versions.versionNumber)),
+    resolveNavLinks(doco.prevLink, doco.nextLink, navCtx),
+    renderMarkdown(doco.bodyText, doco.language),
+  ]);
+
   const toc = extractDocoToc(doco.bodyText);
   const readingMinutes = extractReadingMinutes(doco.bodyText);
 
@@ -258,40 +213,21 @@ export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }
   const metaDescription =
     trimmedDescription.length > 0 ? trimmedDescription : extractExcerpt(doco.bodyText) || null;
 
-  // Resolve prev/next link strings into rich nav targets where possible:
-  // relative paths and same-project hard URLs become {title, href, kindPath}.
-  // Anything else (cross-project, soft kind URLs, external) falls back to
-  // the raw string so the user still sees and can follow the link.
-  const navCtx: NavLinkContext = {
-    orgSlug: proj.orgSlug,
-    projectSlug: proj.projectSlug,
-    gitSourceId: proj.gitSourceId,
-    subpath: proj.subpath,
-    currentPathInSource: doco.pathInSource ?? "",
-    repoUrl: proj.repoUrl,
-    commitSha: doco.commitSha,
-    defaultBranch: proj.defaultBranch,
-  };
-  const [prevNav, nextNav] = await Promise.all([
-    resolveNavLink(doco.prevLink, navCtx),
-    resolveNavLink(doco.nextLink, navCtx),
-  ]);
-
   return {
     playground: false,
     metaDescription,
-    org: { slug: proj.orgSlug, displayName: proj.orgDisplayName },
+    org: { slug: doco.orgSlug, displayName: doco.orgDisplayName },
     project: {
-      slug: proj.projectSlug,
-      displayName: proj.projectDisplayName,
+      slug: doco.projectSlug,
+      displayName: doco.projectDisplayName,
     },
     // Source coordinates needed by the viewer to build the "Edit on GitHub"
     // affordance. Discussions URL is a docolin route, not a git host one, so
     // it doesn't need anything from here. pathInSource on doco below carries
     // the file path for the GitHub editor.
     gitSource: {
-      repoUrl: proj.repoUrl,
-      defaultBranch: proj.defaultBranch,
+      repoUrl: doco.repoUrl,
+      defaultBranch: doco.defaultBranch,
     },
     pathInSource: doco.pathInSource,
     doco: {
@@ -351,12 +287,8 @@ interface NavLinkContext {
   defaultBranch: string;
 }
 
-async function resolveNavLink(
-  raw: string | null,
-  ctx: NavLinkContext,
-): Promise<ResolvedNavLink | null> {
+function navCandidatePath(raw: string | null, ctx: NavLinkContext): string | null {
   if (raw === null) return null;
-
   // Ground truth at read time: does this point at an existing doco in this
   // project? The DB is more accurate than an extension heuristic and handles
   // `.md` and Mintlify `.mdx` alike. Compute a candidate source path for
@@ -364,17 +296,16 @@ async function resolveNavLink(
   // extension, so an .mdx target is found).
   const { path: pathPart } = splitFragment(raw);
   const sameProjectPrefix = `/${ctx.orgSlug}/${ctx.projectSlug}/`;
-  let candidate: string | null = null;
   if (isRelativePath(pathPart)) {
-    candidate = resolveRelativePath(ctx.currentPathInSource, pathPart);
-  } else if (pathPart.startsWith(sameProjectPrefix)) {
-    candidate = rebuildPathInSource(pathPart.slice(sameProjectPrefix.length), ctx.subpath);
+    return resolveRelativePath(ctx.currentPathInSource, pathPart);
   }
-  if (candidate !== null) {
-    const card = await lookupNavTarget(candidate, ctx);
-    if (card !== null) return card;
+  if (pathPart.startsWith(sameProjectPrefix)) {
+    return rebuildPathInSource(pathPart.slice(sameProjectPrefix.length), ctx.subpath);
   }
+  return null;
+}
 
+function fallbackNavLink(raw: string, ctx: NavLinkContext): ResolvedNavLink {
   // Not an existing doco: route through the shared link model so a relative repo
   // file becomes a forge link (pinned to the commit) and external / soft kind
   // URLs pass through. allowMdx tracks the project type (a Mintlify project's
@@ -395,36 +326,55 @@ async function resolveNavLink(
   };
 }
 
-async function lookupNavTarget(
-  targetPathInSource: string,
+/** Resolves prev and next nav links in a single batched DB lookup (0 queries
+ *  when neither link targets a doco in this project). */
+async function resolveNavLinks(
+  prevRaw: string | null,
+  nextRaw: string | null,
   ctx: NavLinkContext,
-): Promise<ResolvedNavLink | null> {
-  const rows = await db
-    .select({
-      title: versions.title,
-      kind: versions.kind,
-      pathInSource: docosTable.pathInSource,
-    })
-    .from(docosTable)
-    .innerJoin(versions, eq(versions.id, docosTable.latestPublishedVersionId))
-    .where(
-      and(
-        eq(docosTable.gitSourceId, ctx.gitSourceId),
-        eq(docosTable.pathInSource, targetPathInSource),
-      ),
-    )
-    .limit(1);
-  if (rows.length === 0) return null;
-  const target = rows[0];
-  if (target.pathInSource === null) return null;
+): Promise<[ResolvedNavLink | null, ResolvedNavLink | null]> {
+  const prevCandidate = navCandidatePath(prevRaw, ctx);
+  const nextCandidate = navCandidatePath(nextRaw, ctx);
+  const uniqueCandidates = [...new Set([prevCandidate, nextCandidate].filter((p) => p !== null))];
 
-  const pathFromRoot = pathFromSourcePath(target.pathInSource, ctx.subpath);
-  return {
-    kind: "resolved",
-    title: target.title,
-    kindPath: fromLtree(target.kind),
-    href: `/${ctx.orgSlug}/${ctx.projectSlug}/${pathFromRoot}`,
+  const resolvedByPath = new Map<string, ResolvedNavLink>();
+  if (uniqueCandidates.length > 0) {
+    const rows = await db
+      .select({
+        title: versions.title,
+        kind: versions.kind,
+        pathInSource: docosTable.pathInSource,
+      })
+      .from(docosTable)
+      .innerJoin(versions, eq(versions.id, docosTable.latestPublishedVersionId))
+      .where(
+        and(
+          eq(docosTable.gitSourceId, ctx.gitSourceId),
+          inArray(docosTable.pathInSource, uniqueCandidates),
+        ),
+      );
+    for (const target of rows) {
+      if (target.pathInSource === null) continue;
+      const pathFromRoot = pathFromSourcePath(target.pathInSource, ctx.subpath);
+      resolvedByPath.set(target.pathInSource, {
+        kind: "resolved",
+        title: target.title,
+        kindPath: fromLtree(target.kind),
+        href: `/${ctx.orgSlug}/${ctx.projectSlug}/${pathFromRoot}`,
+      });
+    }
+  }
+
+  const pick = (raw: string | null, candidate: string | null): ResolvedNavLink | null => {
+    if (raw === null) return null;
+    if (candidate !== null) {
+      const card = resolvedByPath.get(candidate);
+      if (card !== undefined) return card;
+    }
+    return fallbackNavLink(raw, ctx);
   };
+
+  return [pick(prevRaw, prevCandidate), pick(nextRaw, nextCandidate)];
 }
 
 function fieldStr(form: FormData, key: string): string {

@@ -17,6 +17,12 @@ compatibility_flags = ["nodejs_compat"]
 # it is authoritative for routes and would otherwise drop a dashboard-added one.
 routes = [{ pattern = "docolin.com", custom_domain = true }]
 
+# Run uncached Worker invocations near Neon (eu-central-1) so multi-query SSR
+# pages do not pay intercontinental RTTs on every SQL round trip. Edge cache
+# HITs and static assets still serve from the reader's nearest PoP.
+[placement]
+mode = "smart"
+
 # Non-secret runtime config. These live here (not as dashboard vars) because
 # `wrangler deploy` treats this file as authoritative for plain vars and would
 # otherwise wipe dashboard-set plaintext on each deploy. All public values;

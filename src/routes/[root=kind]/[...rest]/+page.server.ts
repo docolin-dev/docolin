@@ -25,25 +25,26 @@ export const load: PageServerLoad = async ({ params, fetch, setHeaders, isDataRe
       : "public, max-age=0, s-maxage=300, stale-while-revalidate=3600",
   });
 
-  // Default-ranked results plus the kind-subtree counts that drive the folder nav.
+  // Default-ranked results plus the kind-subtree counts that drive the folder nav,
+  // fetched alongside the kind's registry metadata in one round trip.
   const query = new URLSearchParams({
     kind: kindDisplay,
     facets: "1",
     limit: String(SSR_LIMIT),
     mode: "hybrid",
   });
-  const res = await fetch(`/api/search?${query.toString()}`);
-  const data = res.ok ? ((await res.json()) as SearchResponse) : null;
-
-  // Registry metadata for the heading and meta description; absent for a kind
-  // that has no registry row yet (the page falls back to the path segment).
-  const registry = (
-    await db
+  const [res, registryRows] = await Promise.all([
+    fetch(`/api/search?${query.toString()}`),
+    db
       .select({ displayPath: kinds.displayPath, description: kinds.description })
       .from(kinds)
       .where(eq(kinds.path, kindLtree))
-      .limit(1)
-  ).at(0);
+      .limit(1),
+  ]);
+  const data = res.ok ? ((await res.json()) as SearchResponse) : null;
+  // Registry metadata for the heading and meta description; absent for a kind
+  // that has no registry row yet (the page falls back to the path segment).
+  const registry = registryRows.at(0);
 
   return {
     kindDisplay,
