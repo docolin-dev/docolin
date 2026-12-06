@@ -7,6 +7,16 @@ import {
   rebuildPathInSource,
   parseVersionRef,
   publicLatestUrls,
+  discussionUrls,
+  discussionEditHistoryUrl,
+  encodePathSegments,
+  canonicalDocoPreviewSearch,
+  parseDocoPreviewTarget,
+  isCanonicalDiscussionListSearch,
+  isCanonicalDiscussionThreadRequest,
+  isCanonicalLocalizedPathname,
+  isCanonicalUuid,
+  rawUrlSearch,
 } from "./doco-urls";
 
 describe("stripDocExtension", () => {
@@ -91,20 +101,25 @@ describe("parseVersionRef", () => {
 });
 
 describe("publicLatestUrls", () => {
-  it("emits HTML and canonical SvelteKit __data.json purge targets for every locale", () => {
+  it("emits HTML, canonical __data.json, OG card, preview, and raw markdown purge targets", () => {
     const urls = publicLatestUrls({
       orgSlug: "docolin",
       projectSlug: "docolin",
       pathFromProjectRoot: "intro",
     });
 
-    expect(urls.length).toBe(locales.length * 2);
+    expect(urls.length).toBe(locales.length * 2 + 3);
     for (const loc of locales) {
       const prefix = loc === baseLocale ? "" : `/${loc}`;
       const base = `${SITE_URL}${prefix}/docolin/docolin/intro`;
       expect(urls).toContain(base);
       expect(urls).toContain(`${base}/__data.json?x-sveltekit-invalidated=01`);
     }
+    expect(urls).toContain(`${SITE_URL}/og/doco/docolin/docolin/intro`);
+    expect(urls).toContain(
+      `${SITE_URL}/api/doco-preview?url=${encodeURIComponent("/docolin/docolin/intro")}`,
+    );
+    expect(urls).toContain(`${SITE_URL}/raw/docolin/docolin/intro`);
   });
 
   it("matches SvelteKit's .html__data.json suffix rule for .html-ending doco paths", () => {
@@ -114,7 +129,7 @@ describe("publicLatestUrls", () => {
       pathFromProjectRoot: "guide.html",
     });
 
-    expect(urls.length).toBe(locales.length * 2);
+    expect(urls.length).toBe(locales.length * 2 + 3);
     for (const loc of locales) {
       const prefix = loc === baseLocale ? "" : `/${loc}`;
       const base = `${SITE_URL}${prefix}/docolin/docolin/guide.html`;
@@ -122,28 +137,179 @@ describe("publicLatestUrls", () => {
       expect(urls).toContain(`${base}__data.json?x-sveltekit-invalidated=01`);
       expect(urls).not.toContain(`${base}/__data.json?x-sveltekit-invalidated=01`);
     }
+    expect(urls).toContain(`${SITE_URL}/og/doco/docolin/docolin/guide.html`);
+    expect(urls).toContain(
+      `${SITE_URL}/api/doco-preview?url=${encodeURIComponent("/docolin/docolin/guide.html")}`,
+    );
+    expect(urls).toContain(`${SITE_URL}/raw/docolin/docolin/guide.html`);
   });
 
-  it("percent-encodes path-breaking characters (#, ?, %, spaces) while keeping URL-safe characters like +", () => {
+  it("percent-encodes path-breaking characters (#, ?, %, spaces) consistently across variants", () => {
+    const rawPath = "guides/faq#install?v=1 100% c++";
     const urls = publicLatestUrls({
       orgSlug: "docolin",
       projectSlug: "docolin",
-      pathFromProjectRoot: "guides/faq#install?v=1 100% c++",
+      pathFromProjectRoot: rawPath,
     });
 
     const expectedEncoded = "guides/faq%23install%3Fv=1%20100%25%20c++";
+    const expectedOgPath = encodePathSegments(`docolin/docolin/${rawPath}`);
     expect(urls).toContain(`${SITE_URL}/docolin/docolin/${expectedEncoded}`);
     expect(urls).toContain(
       `${SITE_URL}/docolin/docolin/${expectedEncoded}/__data.json?x-sveltekit-invalidated=01`,
     );
+    expect(urls).toContain(`${SITE_URL}/og/doco/${expectedOgPath}`);
+    expect(urls).toContain(
+      `${SITE_URL}/api/doco-preview?url=${encodeURIComponent(`/docolin/docolin/${expectedEncoded}`)}`,
+    );
+    expect(urls).toContain(`${SITE_URL}/raw/docolin/docolin/${expectedEncoded}`);
     for (const rawUrl of urls) {
       const parsed = new URL(rawUrl);
       expect(parsed.hash).toBe("");
       if (rawUrl.includes("__data.json")) {
         expect(parsed.search).toBe("?x-sveltekit-invalidated=01");
+      } else if (parsed.pathname === "/api/doco-preview") {
+        expect(parsed.searchParams.get("url")).toBe(`/docolin/docolin/${expectedEncoded}`);
       } else {
         expect(parsed.search).toBe("");
       }
     }
+  });
+});
+
+describe("discussionUrls", () => {
+  it("emits localized list filter variants and raw list endpoints when ref is omitted", () => {
+    const urls = discussionUrls({
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: "guides/faq#1",
+    });
+
+    const encodedBase = "docolin/docolin/guides/faq%231/discussions";
+    expect(urls.length).toBe(locales.length * 4 + 4 + 1);
+    for (const loc of locales) {
+      const prefix = loc === baseLocale ? "" : `/${loc}`;
+      expect(urls).toContain(`${SITE_URL}${prefix}/${encodedBase}`);
+      expect(urls).toContain(`${SITE_URL}${prefix}/${encodedBase}?status=open`);
+      expect(urls).toContain(`${SITE_URL}${prefix}/${encodedBase}?status=closed`);
+      expect(urls).toContain(`${SITE_URL}${prefix}/${encodedBase}?status=all`);
+    }
+    expect(urls).toContain(`${SITE_URL}/raw/${encodedBase}`);
+    expect(urls).toContain(`${SITE_URL}/raw/${encodedBase}?status=open`);
+    expect(urls).toContain(`${SITE_URL}/raw/${encodedBase}?status=closed`);
+    expect(urls).toContain(`${SITE_URL}/raw/${encodedBase}?status=all`);
+    expect(urls).toContain(`${SITE_URL}/raw/docolin/docolin/guides/faq%231`);
+  });
+
+  it("emits localized thread pages and raw thread markdown when ref is supplied", () => {
+    const urls = discussionUrls({
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: "intro",
+      ref: "7-broken-link",
+    });
+
+    expect(urls.length).toBe(locales.length + 1);
+    for (const loc of locales) {
+      const prefix = loc === baseLocale ? "" : `/${loc}`;
+      expect(urls).toContain(
+        `${SITE_URL}${prefix}/docolin/docolin/intro/discussions/7-broken-link`,
+      );
+    }
+    expect(urls).toContain(`${SITE_URL}/raw/docolin/docolin/intro/discussions/7-broken-link`);
+  });
+});
+
+describe("parseDocoPreviewTarget and canonicalDocoPreviewSearch", () => {
+  it("round-trips special-character, apostrophe, and non-ASCII preview URLs from publicLatestUrls", () => {
+    for (const rawPath of [
+      "guides/faq#install?v=1 100% c++",
+      "guides/pango's-guide",
+      "guides/café",
+    ]) {
+      const previewUrl = publicLatestUrls({
+        orgSlug: "docolin",
+        projectSlug: "docolin",
+        pathFromProjectRoot: rawPath,
+      }).find((u) => u.includes("/api/doco-preview"));
+      expect(previewUrl).toBeDefined();
+      if (previewUrl === undefined) throw new Error("missing preview URL");
+      const parsedUrl = new URL(previewUrl);
+      const urlParam = parsedUrl.searchParams.get("url");
+      expect(urlParam).not.toBeNull();
+      if (urlParam === null) throw new Error("missing url param");
+      expect(parsedUrl.search).toBe(canonicalDocoPreviewSearch(urlParam));
+      expect(parseDocoPreviewTarget(urlParam)).toEqual({
+        ok: true,
+        orgSlug: "docolin",
+        projectSlug: "docolin",
+        pathFromProjectRoot: rawPath,
+      });
+    }
+  });
+
+  it("rejects missing, malformed, slash-smuggling, and too-short targets", () => {
+    expect(parseDocoPreviewTarget(null)).toEqual({ ok: false, status: 400 });
+    expect(parseDocoPreviewTarget("docolin/docolin/intro")).toEqual({ ok: false, status: 400 });
+    expect(parseDocoPreviewTarget("/docolin/docolin")).toEqual({ ok: false, status: 404 });
+    expect(parseDocoPreviewTarget("/docolin/docolin/bad%ZZ")).toEqual({ ok: false, status: 400 });
+    expect(parseDocoPreviewTarget("/docolin/docolin/a%2Fb")).toEqual({ ok: false, status: 400 });
+  });
+});
+
+describe("discussion cache and edit-history helpers", () => {
+  it("builds edit-history purge URLs matching /api/discussions/edits/[kind]/[id]", () => {
+    expect(discussionEditHistoryUrl("discussion", "disc-1")).toBe(
+      `${SITE_URL}/api/discussions/edits/discussion/disc-1`,
+    );
+    expect(discussionEditHistoryUrl("reply", "reply-2")).toBe(
+      `${SITE_URL}/api/discussions/edits/reply/reply-2`,
+    );
+  });
+
+  it("recognizes only canonical discussion list and thread requests", () => {
+    expect(isCanonicalDiscussionListSearch("")).toBe(true);
+    expect(isCanonicalDiscussionListSearch("?status=open")).toBe(true);
+    expect(isCanonicalDiscussionListSearch("?status=closed")).toBe(true);
+    expect(isCanonicalDiscussionListSearch("?status=all")).toBe(true);
+    expect(isCanonicalDiscussionListSearch("?status=resolved")).toBe(false);
+    expect(isCanonicalDiscussionListSearch("?status=open&utm=1")).toBe(false);
+
+    expect(isCanonicalDiscussionThreadRequest("7-broken-link", "7-broken-link", "")).toBe(true);
+    expect(isCanonicalDiscussionThreadRequest("7", "7-broken-link", "")).toBe(false);
+    expect(isCanonicalDiscussionThreadRequest("7-old", "7-broken-link", "")).toBe(false);
+    expect(isCanonicalDiscussionThreadRequest("7-broken-link", "7-broken-link", "?")).toBe(false);
+    expect(isCanonicalDiscussionThreadRequest("7-broken-link", "7-broken-link", "?utm=1")).toBe(
+      false,
+    );
+  });
+
+  it("extracts raw query strings including a bare trailing question mark", () => {
+    expect(rawUrlSearch(new URL("https://docolin.com/a"))).toBe("");
+    expect(rawUrlSearch(new URL("https://docolin.com/a#frag"))).toBe("");
+    expect(rawUrlSearch(new URL("https://docolin.com/a?"))).toBe("?");
+    expect(rawUrlSearch(new URL("https://docolin.com/a?#frag"))).toBe("?");
+    expect(rawUrlSearch(new URL("https://docolin.com/a?status=open#frag"))).toBe("?status=open");
+  });
+
+  it("accepts only canonical lowercase hyphenated UUIDs", () => {
+    expect(isCanonicalUuid("00000000-0000-4000-8000-0000000000ab")).toBe(true);
+    expect(isCanonicalUuid("00000000-0000-4000-8000-0000000000AB")).toBe(false);
+    expect(isCanonicalUuid("000000000000400080000000000000ab")).toBe(false);
+    expect(isCanonicalUuid("{00000000-0000-4000-8000-0000000000ab}")).toBe(false);
+    expect(isCanonicalUuid("not-a-uuid")).toBe(false);
+  });
+
+  it("matches only purged localized pathnames and rejects explicit base-locale prefixes", () => {
+    const base = "/docolin/docolin/intro/discussions";
+    expect(isCanonicalLocalizedPathname(base, base)).toBe(true);
+    for (const loc of locales) {
+      if (loc === baseLocale) {
+        expect(isCanonicalLocalizedPathname(`/${loc}${base}`, base)).toBe(false);
+      } else {
+        expect(isCanonicalLocalizedPathname(`/${loc}${base}`, base)).toBe(true);
+      }
+    }
+    expect(isCanonicalLocalizedPathname("/docolin/docolin/%69ntro/discussions", base)).toBe(false);
   });
 });

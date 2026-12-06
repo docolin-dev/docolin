@@ -2,6 +2,7 @@
 // (footnote previews for now; code annotations and link previews join here). Each is
 // just a content resolver over server-rendered HTML, so the read path stays static.
 import { deLocalizeHref } from "$paraglide/runtime";
+import { canonicalDocoPreviewSearch } from "$lib/doco-urls";
 import { setupHovercards, type HovercardSource } from "./hovercard.ts";
 import { renderMermaid } from "./mermaid.ts";
 import { mountChartsIn } from "./charts.ts";
@@ -84,7 +85,7 @@ const previewCache = new Map<string, DocoPreview | null>();
 
 async function fetchPreview(path: string): Promise<DocoPreview | null> {
   if (previewCache.has(path)) return previewCache.get(path) ?? null;
-  const response = await fetch(`/api/doco-preview?url=${encodeURIComponent(path)}`, {
+  const response = await fetch(`/api/doco-preview${canonicalDocoPreviewSearch(path)}`, {
     credentials: "same-origin",
   });
   const preview = response.ok ? ((await response.json()) as DocoPreview) : null;

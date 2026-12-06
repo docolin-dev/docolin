@@ -21,7 +21,18 @@ import { getThreadReactions, toggleReaction } from "$lib/server/reactions";
 import { isReactionEmoji } from "$lib/reactions";
 import { LIMITS, isRequestBodyTooLarge } from "$lib/limits";
 import type { ModerationTargetType } from "$lib/moderation-reasons";
-import { discussionRef, discussionUrls, parseDiscussionNumber } from "$lib/doco-urls";
+import {
+  discussionEditHistoryUrl,
+  discussionRef,
+  discussionUrls,
+  encodeDocoUrlPath,
+  isCanonicalDiscussionThreadRequest,
+  isCanonicalLocalizedPathname,
+  parseDiscussionNumber,
+  pathFromSourcePath,
+  rawUrlSearch,
+  rebuildPathInSource,
+} from "$lib/doco-urls";
 import { purgeCacheUrls } from "$lib/sync/cache-purge";
 import { localizeHref } from "$paraglide/runtime";
 
@@ -68,7 +79,7 @@ function targetUrlFor(
   return targetType === "discussion_reply" ? `${threadUrl}#comment-${targetId}` : threadUrl;
 }
 
-export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }) => {
+export const load: PageServerLoad = async ({ params, url, setHeaders, isDataRequest }) => {
   const number = parseDiscussionNumber(params.ref);
   if (number === null) error(404);
 
@@ -82,13 +93,27 @@ export const load: PageServerLoad = async ({ params, setHeaders, isDataRequest }
   // One canonical, indexable URL per thread: redirect stale / slugless refs.
   const canonical = discussionRef(thread.number, thread.title);
   if (params.ref !== canonical) {
+    // Keep stale-slug redirects uncached at the edge so reverting a title
+    // (A -> B -> A) can never hit a cached 301 loop.
+    setHeaders({ "cache-control": CACHE_DATA_REQUEST });
     redirect(
       301,
       localizeHref(`/${params.org}/${params.project}/${params.path}/discussions/${canonical}`),
     );
   }
 
-  setHeaders({ "cache-control": isDataRequest ? CACHE_DATA_REQUEST : CACHE_LATEST });
+  const canonicalPath = pathFromSourcePath(
+    docoIdRow.pathInSource ?? rebuildPathInSource(params.path, proj.subpath),
+    proj.subpath,
+  );
+  const canonicalBasePath = `/${proj.orgSlug}/${proj.projectSlug}/${encodeDocoUrlPath(canonicalPath)}/discussions/${encodeURIComponent(canonical)}`;
+  const cacheControl =
+    !isDataRequest &&
+    isCanonicalLocalizedPathname(url.pathname, canonicalBasePath) &&
+    isCanonicalDiscussionThreadRequest(params.ref, canonical, rawUrlSearch(url))
+      ? CACHE_LATEST
+      : CACHE_DATA_REQUEST;
+  setHeaders({ "cache-control": cacheControl });
 
   // Counts are public and identical for every reader, so they belong in the
   // cached payload; the toggle action purges these URLs like a reply does.
@@ -139,11 +164,13 @@ async function actionContext(
 
 // Purge the thread page and its list (status / title / body changes show up in
 // both). Best-effort, fired in the background. Uses the ref built from the
-// pre-edit title, which is the URL that was cached.
+// pre-edit title, which is the URL that was cached, plus any extra URLs (such
+// as `/api/discussions/edits/...` or a renamed canonical ref).
 function purgeThread(
   platform: App.Platform | undefined,
   params: { org: string; project: string; path: string },
   ctx: ActionContext,
+  extraUrls: string[] = [],
 ): void {
   const ref = discussionRef(ctx.disc.number, ctx.disc.title);
   platform?.context.waitUntil(
@@ -159,6 +186,7 @@ function purgeThread(
         projectSlug: params.project,
         pathFromProjectRoot: params.path,
       }),
+      ...extraUrls,
     ]),
   );
 }
@@ -291,7 +319,19 @@ export const actions = {
         error: res.reason,
       });
     }
-    purgeThread(platform, params, ctx);
+    const extraUrls = [discussionEditHistoryUrl("discussion", ctx.disc.id)];
+    const newRef = discussionRef(ctx.disc.number, title);
+    if (newRef !== discussionRef(ctx.disc.number, ctx.disc.title)) {
+      extraUrls.push(
+        ...discussionUrls({
+          orgSlug: params.org,
+          projectSlug: params.project,
+          pathFromProjectRoot: params.path,
+          ref: newRef,
+        }),
+      );
+    }
+    purgeThread(platform, params, ctx, extraUrls);
     return { action: "editDiscussion", ok: true };
   },
 
@@ -325,7 +365,7 @@ export const actions = {
         error: res.reason,
       });
     }
-    purgeThread(platform, params, ctx);
+    purgeThread(platform, params, ctx, [discussionEditHistoryUrl("reply", res.id)]);
     return { action: "editReply", ok: true };
   },
 
@@ -480,7 +520,11 @@ export const actions = {
       });
     }
 
-    purgeThread(platform, params, ctx);
+    const extraUrls =
+      res.editHistoryTarget !== undefined
+        ? [discussionEditHistoryUrl(res.editHistoryTarget.kind, res.editHistoryTarget.id)]
+        : [];
+    purgeThread(platform, params, ctx, extraUrls);
     // The original post being deleted hides the whole thread; nothing left to
     // show, so return to the doco's discussion list.
     if (res.wasDiscussion) {

@@ -6,7 +6,14 @@ import { db } from "$lib/server/db";
 import { versions } from "$lib/server/db/schema";
 import { fromLtree } from "$lib/server/db/schema/types";
 import { resolveDocoIdentity, resolveProjectBySlug } from "$lib/server/doco-resolve";
-import { rebuildPathInSource } from "$lib/doco-urls";
+import {
+  canonicalDocoPreviewSearch,
+  encodeDocoUrlPath,
+  parseDocoPreviewTarget,
+  pathFromSourcePath,
+  rawUrlSearch,
+  rebuildPathInSource,
+} from "$lib/doco-urls";
 
 // Title + description for an internal doco link, driving the link hovercards in the
 // doco viewer. Public metadata (the rendered page is already public), so the response
@@ -20,18 +27,12 @@ export interface DocoPreview {
 // Latest-version metadata is mutable-but-cacheable: revalidate in the browser, cache
 // a day at the edge, serve stale for a week while refreshing (same shape as the page).
 const CACHE_PREVIEW = "public, max-age=0, s-maxage=86400, stale-while-revalidate=604800";
+const CACHE_NON_CANONICAL = "private, no-store";
 
 export const GET: RequestHandler = async ({ url, setHeaders }) => {
-  const target = url.searchParams.get("url");
-  if (!target?.startsWith("/")) error(400);
-  const parts = target
-    .slice(1)
-    .split("/")
-    .filter((part) => part.length > 0);
-  // A doco link is /{org}/{project}/{path}; anything shorter isn't one.
-  if (parts.length < 3) error(404);
-  const [orgSlug, projectSlug, ...rest] = parts;
-  const path = rest.join("/");
+  const parsed = parseDocoPreviewTarget(url.searchParams.get("url"));
+  if (!parsed.ok) error(parsed.status);
+  const { orgSlug, projectSlug, pathFromProjectRoot: path } = parsed;
 
   // Dev playground: resolve from the local pango registry (never in the database).
   if (dev && orgSlug === "pangos" && projectSlug === "jungle-gym") {
@@ -48,10 +49,8 @@ export const GET: RequestHandler = async ({ url, setHeaders }) => {
 
   const proj = await resolveProjectBySlug(orgSlug, projectSlug);
   if (proj === null) error(404);
-  const idRow = await resolveDocoIdentity(
-    proj.gitSourceId,
-    rebuildPathInSource(path, proj.subpath),
-  );
+  const expectedPathInSource = rebuildPathInSource(path, proj.subpath);
+  const idRow = await resolveDocoIdentity(proj.gitSourceId, expectedPathInSource);
   const versionId = idRow?.latestPublishedVersionId ?? null;
   if (versionId === null) error(404);
 
@@ -62,7 +61,16 @@ export const GET: RequestHandler = async ({ url, setHeaders }) => {
     .limit(1);
   if (rows.length === 0) error(404);
 
-  setHeaders({ "cache-control": CACHE_PREVIEW });
+  const canonicalPath = pathFromSourcePath(
+    idRow?.pathInSource ?? expectedPathInSource,
+    proj.subpath,
+  );
+  const canonicalBasePath = `/${proj.orgSlug}/${proj.projectSlug}/${encodeDocoUrlPath(canonicalPath)}`;
+  const canonicalSearch = canonicalDocoPreviewSearch(canonicalBasePath);
+  const isCanonical = url.pathname === "/api/doco-preview" && rawUrlSearch(url) === canonicalSearch;
+  setHeaders({
+    "cache-control": isCanonical ? CACHE_PREVIEW : CACHE_NON_CANONICAL,
+  });
   return json({
     title: rows[0].title,
     description: rows[0].description,

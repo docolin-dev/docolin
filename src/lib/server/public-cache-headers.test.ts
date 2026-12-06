@@ -9,11 +9,39 @@ void mock.module("$app/environment", () => ({
   version: "test-build-1",
 }));
 
+void mock.module("$lib/og/render", () => ({
+  OG_CACHE_MUTABLE: "public, max-age=3600, s-maxage=2592000",
+  renderOgCard: (_spec: unknown, options: { cacheControl?: string }) =>
+    Promise.resolve(
+      new Response("png", {
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          "cache-control": options.cacheControl ?? "public, max-age=3600, s-maxage=2592000",
+        },
+      }),
+    ),
+}));
+
 const { createRequestDb, runWithDb } = await import("./db");
+const { publicLatestUrls } = await import("$lib/doco-urls");
+const { editReply } = await import("./discussions");
 const { load: loadDoco } = await import("../../routes/[org=org]/[project]/[...path]/+page.server");
 const { load: loadBrowse } = await import("../../routes/browse/+page.server");
 const { load: loadKind } = await import("../../routes/[root=kind]/[...rest]/+page.server");
 const { GET: getRawDoco } = await import("../../routes/raw/[org]/[project]/[...path]/+server");
+const { GET: getOgDoco } = await import("../../routes/og/doco/[org]/[project]/[...path]/+server");
+const { GET: getDocoPreview } = await import("../../routes/api/doco-preview/+server");
+const { load: loadDiscussions } =
+  await import("../../routes/[org=org]/[project]/[...path]/discussions/+page.server");
+const { load: loadDiscussionThread } =
+  await import("../../routes/[org=org]/[project]/[...path]/discussions/[ref]/+page.server");
+const { GET: getRawDiscussions } =
+  await import("../../routes/raw/[org]/[project]/[...path]/discussions/+server");
+const { GET: getRawDiscussionThread } =
+  await import("../../routes/raw/[org]/[project]/[...path]/discussions/[ref]/+server");
+const { GET: getDiscussionEdits } =
+  await import("../../routes/api/discussions/edits/[kind]/[id]/+server");
 
 type FetchFn = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 const originalFetchFunction = neonConfig.fetchFunction as FetchFn | undefined;
@@ -335,7 +363,11 @@ describe("public route cache-header error safety", () => {
 describe("/raw/[org]/[project]/[...path] cache gating", () => {
   const fullSha = "a".repeat(40);
 
-  async function invokeRaw(path: string, matchingDocoCount: number): Promise<string | undefined> {
+  async function invokeRaw(
+    path: string,
+    matchingDocoCount: number,
+    options?: { pathname?: string; search?: string },
+  ): Promise<string | undefined> {
     let callCount = 0;
     neonConfig.fetchFunction = () => {
       callCount += 1;
@@ -347,12 +379,14 @@ describe("/raw/[org]/[project]/[...path] cache gating", () => {
       return Promise.resolve(neonJson([], []));
     };
 
+    const pathname = options?.pathname ?? `/raw/docolin/docolin/${path}`;
+    const search = options?.search ?? "";
     let cacheControl: string | undefined;
     const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
     await runWithDb(handle.db, async () => {
       await getRawDoco({
         params: { org: "docolin", project: "docolin", path },
-        url: new URL(`https://docolin.com/raw/docolin/docolin/${path}`),
+        url: new URL(`https://docolin.com${pathname}${search}`),
         setHeaders: (headers: Record<string, string>) => {
           cacheControl = headers["cache-control"];
         },
@@ -367,6 +401,906 @@ describe("/raw/[org]/[project]/[...path] cache gating", () => {
     expect(await invokeRaw(`intro@${fullSha}`, 2)).not.toContain("immutable");
     expect(await invokeRaw("intro@1", 1)).not.toContain("immutable");
     expect(await invokeRaw("intro@v1.0", 1)).not.toContain("immutable");
+    expect(await invokeRaw("intro", 1)).toContain("public,");
     expect(await invokeRaw("intro", 1)).not.toContain("immutable");
+    expect(await invokeRaw("intro", 1, { pathname: "/fr/raw/docolin/docolin/intro" })).toBe(
+      "private, no-store",
+    );
+    expect(await invokeRaw("intro", 1, { pathname: "/raw/docolin/docolin/%69ntro" })).toBe(
+      "private, no-store",
+    );
+    expect(await invokeRaw("intro", 1, { search: "?" })).toBe("private, no-store");
+    expect(await invokeRaw("intro", 1, { search: "?utm=1" })).toBe("private, no-store");
+  });
+});
+
+const PROJECT_FIELDS: PgField[] = [
+  { name: "org_slug", dataTypeID: PG_TEXT },
+  { name: "org_display_name", dataTypeID: PG_TEXT },
+  { name: "owner_org_id", dataTypeID: PG_TEXT },
+  { name: "owner_org_admin_user_id", dataTypeID: PG_TEXT },
+  { name: "project_id", dataTypeID: PG_TEXT },
+  { name: "project_slug", dataTypeID: PG_TEXT },
+  { name: "project_display_name", dataTypeID: PG_TEXT },
+  { name: "git_source_id", dataTypeID: PG_TEXT },
+  { name: "subpath", dataTypeID: PG_TEXT },
+  { name: "repo_url", dataTypeID: PG_TEXT },
+  { name: "default_branch", dataTypeID: PG_TEXT },
+];
+
+const PROJECT_ROW: unknown[] = [
+  "docolin",
+  "Docolin",
+  "00000000-0000-0000-0000-000000000001",
+  "00000000-0000-0000-0000-000000000002",
+  "00000000-0000-0000-0000-000000000003",
+  "docolin",
+  "Docolin",
+  "00000000-0000-0000-0000-000000000010",
+  "docs",
+  "https://github.com/docolin-dev/docolin",
+  "main",
+];
+
+const DOCO_IDENTITY_FIELDS: PgField[] = [
+  { name: "id", dataTypeID: PG_TEXT },
+  { name: "path_in_source", dataTypeID: PG_TEXT },
+  { name: "deleted_at", dataTypeID: PG_TIMESTAMPTZ },
+  { name: "latest_published_version_id", dataTypeID: PG_TEXT },
+];
+
+const PROJECT_DOCO_FIELDS: PgField[] = [...PROJECT_FIELDS, ...DOCO_IDENTITY_FIELDS];
+
+const THREAD_FIELDS: PgField[] = [
+  { name: "id", dataTypeID: PG_TEXT },
+  { name: "number", dataTypeID: PG_INT4 },
+  { name: "title", dataTypeID: PG_TEXT },
+  { name: "status", dataTypeID: PG_TEXT },
+  { name: "pinned_at", dataTypeID: PG_TIMESTAMPTZ },
+  { name: "answered_reply_id", dataTypeID: PG_TEXT },
+  { name: "body_text", dataTypeID: PG_TEXT },
+  { name: "created_at", dataTypeID: PG_TIMESTAMPTZ },
+  { name: "created_by_user_id", dataTypeID: PG_TEXT },
+  { name: "handle", dataTypeID: PG_TEXT },
+  { name: "display_name", dataTypeID: PG_TEXT },
+  { name: "deleted_at", dataTypeID: PG_TIMESTAMPTZ },
+];
+
+const THREAD_ROW: unknown[] = [
+  "00000000-0000-0000-0000-000000000099",
+  7,
+  "Broken Link",
+  "open",
+  null,
+  null,
+  "Body text",
+  "2026-05-01T00:00:00.000Z",
+  "00000000-0000-0000-0000-000000000002",
+  "alice",
+  "Alice",
+  null,
+];
+
+describe("/api/doco-preview decoding and canonical cache gating", () => {
+  const rawPath = "guides/faq#install?v=1 100% c++";
+  const expectedPathInSource = `docs/${rawPath}.md`;
+
+  async function invokePreview(requestUrl: string): Promise<{
+    status: number;
+    cacheControl?: string;
+    queriedPathParams: unknown[][];
+  }> {
+    const queriedPathParams: unknown[][] = [];
+    let callCount = 0;
+    neonConfig.fetchFunction = (_input: unknown, init?: RequestInit) => {
+      callCount += 1;
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+        params?: unknown[];
+      };
+      if (callCount === 1) {
+        return Promise.resolve(neonJson([PROJECT_ROW], PROJECT_FIELDS));
+      }
+      if (callCount === 2) {
+        queriedPathParams.push(body.params ?? []);
+        const matched = (body.params ?? []).includes(expectedPathInSource);
+        return Promise.resolve(
+          neonJson(
+            matched
+              ? [
+                  [
+                    "00000000-0000-0000-0000-000000000020",
+                    expectedPathInSource,
+                    null,
+                    "00000000-0000-0000-0000-000000000030",
+                  ],
+                ]
+              : [],
+            DOCO_IDENTITY_FIELDS,
+          ),
+        );
+      }
+      return Promise.resolve(
+        neonJson(
+          [["FAQ", "Install help", "tools.docolin"]],
+          [
+            { name: "title", dataTypeID: PG_TEXT },
+            { name: "description", dataTypeID: PG_TEXT },
+            { name: "kind", dataTypeID: PG_TEXT },
+          ],
+        ),
+      );
+    };
+
+    let cacheControl: string | undefined;
+    const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+    try {
+      let status = 200;
+      await runWithDb(handle.db, async () => {
+        try {
+          const res = await getDocoPreview({
+            url: new URL(requestUrl),
+            setHeaders: (headers: Record<string, string>) => {
+              cacheControl = headers["cache-control"];
+            },
+          } as never);
+          status = res.status;
+        } catch (err) {
+          status = (err as { status?: number }).status ?? 500;
+        }
+      });
+      return { status, cacheControl, queriedPathParams };
+    } finally {
+      await handle.close();
+    }
+  }
+
+  it("decodes special-character paths matching publicLatestUrls and caches only the canonical query", async () => {
+    const previewPurgeUrl = publicLatestUrls({
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: rawPath,
+    }).find((u) => u.includes("/api/doco-preview"));
+    expect(previewPurgeUrl).toBeDefined();
+    if (previewPurgeUrl === undefined) throw new Error("missing preview URL");
+
+    // Canonical URL from publicLatestUrls (and popovers.ts) must resolve 200 and be publicly cached.
+    const canonical = await invokePreview(previewPurgeUrl);
+    expect(canonical.status).toBe(200);
+    expect(canonical.cacheControl).toBe(
+      "public, max-age=0, s-maxage=86400, stale-while-revalidate=604800",
+    );
+
+    // Localized pathname alias (/fr/api/doco-preview) must stay private, no-store.
+    const localizedPreview = await invokePreview(
+      previewPurgeUrl.replace("/api/doco-preview", "/fr/api/doco-preview"),
+    );
+    expect(localizedPreview.status).toBe(200);
+    expect(localizedPreview.cacheControl).toBe("private, no-store");
+
+    // Extra query params or non-canonical single-encoded URL must stay private, no-store.
+    const extraParam = await invokePreview(`${previewPurgeUrl}&utm=1`);
+    expect(extraParam.status).toBe(200);
+    expect(extraParam.cacheControl).toBe("private, no-store");
+
+    // Single-encoded URL with a literal `%` rejects with 400.
+    const singleEncodedWithPercent = await invokePreview(
+      `https://docolin.com/api/doco-preview?url=${encodeURIComponent(`/docolin/docolin/${rawPath}`)}`,
+    );
+    expect(singleEncodedWithPercent.status).toBe(400);
+    expect(singleEncodedWithPercent.cacheControl).toBeUndefined();
+
+    // Malformed percent-encoding or encoded slash must reject with 400.
+    const badPercent = await invokePreview(
+      "https://docolin.com/api/doco-preview?url=%2Fdocolin%2Fdocolin%2Fbad%25ZZ",
+    );
+    expect(badPercent.status).toBe(400);
+
+    const encodedSlash = await invokePreview(
+      "https://docolin.com/api/doco-preview?url=%2Fdocolin%2Fdocolin%2Fa%252Fb",
+    );
+    expect(encodedSlash.status).toBe(400);
+  });
+
+  it("returns private, no-store for single-encoded spaces and trailing slashes on /api/doco-preview", async () => {
+    const spacePath = "guides/my guide";
+    const spaceSource = `docs/${spacePath}.md`;
+    async function invokeSpacePreview(requestUrl: string): Promise<{
+      status: number;
+      cacheControl?: string;
+    }> {
+      let callCount = 0;
+      neonConfig.fetchFunction = (_input: unknown, init?: RequestInit) => {
+        callCount += 1;
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+          params?: unknown[];
+        };
+        if (callCount === 1) return Promise.resolve(neonJson([PROJECT_ROW], PROJECT_FIELDS));
+        if (callCount === 2) {
+          const matched = (body.params ?? []).includes(spaceSource);
+          return Promise.resolve(
+            neonJson(
+              matched
+                ? [
+                    [
+                      "00000000-0000-0000-0000-000000000020",
+                      spaceSource,
+                      null,
+                      "00000000-0000-0000-0000-000000000030",
+                    ],
+                  ]
+                : [],
+              DOCO_IDENTITY_FIELDS,
+            ),
+          );
+        }
+        return Promise.resolve(
+          neonJson(
+            [["My Guide", "Overview", "tools.docolin"]],
+            [
+              { name: "title", dataTypeID: PG_TEXT },
+              { name: "description", dataTypeID: PG_TEXT },
+              { name: "kind", dataTypeID: PG_TEXT },
+            ],
+          ),
+        );
+      };
+      let cacheControl: string | undefined;
+      const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+      try {
+        let status = 200;
+        await runWithDb(handle.db, async () => {
+          const res = await getDocoPreview({
+            url: new URL(requestUrl),
+            setHeaders: (headers: Record<string, string>) => {
+              cacheControl = headers["cache-control"];
+            },
+          } as never);
+          status = res.status;
+        });
+        return { status, cacheControl };
+      } finally {
+        await handle.close();
+      }
+    }
+
+    const canonicalUrl = publicLatestUrls({
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: spacePath,
+    }).find((u) => u.includes("/api/doco-preview"));
+    expect(canonicalUrl).toBeDefined();
+    if (canonicalUrl === undefined) throw new Error("missing preview URL");
+
+    const canonical = await invokeSpacePreview(canonicalUrl);
+    expect(canonical.status).toBe(200);
+    expect(canonical.cacheControl).toContain("public,");
+
+    const singleEncoded = await invokeSpacePreview(
+      `https://docolin.com/api/doco-preview?url=${encodeURIComponent(`/docolin/docolin/${spacePath}`)}`,
+    );
+    expect(singleEncoded.status).toBe(200);
+    expect(singleEncoded.cacheControl).toBe("private, no-store");
+
+    const trailingSlash = await invokeSpacePreview(
+      "https://docolin.com/api/doco-preview?url=%2Fdocolin%2Fdocolin%2Fguides%2Fmy%2520guide%2F",
+    );
+    expect(trailingSlash.status).toBe(200);
+    expect(trailingSlash.cacheControl).toBe("private, no-store");
+  });
+});
+
+describe("discussion route cache-control gating", () => {
+  async function invokeDiscussionListHtml(
+    search: string,
+    pathname = "/docolin/docolin/intro/discussions",
+  ): Promise<string | undefined> {
+    let callCount = 0;
+    neonConfig.fetchFunction = () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return Promise.resolve(
+          neonJson(
+            [
+              [
+                ...PROJECT_ROW,
+                "00000000-0000-0000-0000-000000000020",
+                "docs/intro.md",
+                null,
+                "00000000-0000-0000-0000-000000000030",
+              ],
+            ],
+            PROJECT_DOCO_FIELDS,
+          ),
+        );
+      }
+      if (callCount === 2) {
+        return Promise.resolve(
+          neonJson(
+            [["Intro", "tools.docolin"]],
+            [
+              { name: "title", dataTypeID: PG_TEXT },
+              { name: "kind", dataTypeID: PG_TEXT },
+            ],
+          ),
+        );
+      }
+      return Promise.resolve(neonJson([], []));
+    };
+
+    let cacheControl: string | undefined;
+    const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+    await runWithDb(handle.db, async () => {
+      await loadDiscussions({
+        params: { org: "docolin", project: "docolin", path: "intro" },
+        url: new URL(`https://docolin.com${pathname}${search}`),
+        isDataRequest: false,
+        setHeaders: (headers: Record<string, string>) => {
+          cacheControl = headers["cache-control"];
+        },
+      } as never);
+    });
+    await handle.close();
+    return cacheControl;
+  }
+
+  async function invokeDiscussionListRaw(
+    search: string,
+    pathname = "/raw/docolin/docolin/intro/discussions",
+  ): Promise<string | undefined> {
+    let callCount = 0;
+    neonConfig.fetchFunction = () => {
+      callCount += 1;
+      if (callCount === 1) return Promise.resolve(neonJson([PROJECT_ROW], PROJECT_FIELDS));
+      if (callCount === 2) {
+        return Promise.resolve(
+          neonJson(
+            [
+              [
+                "00000000-0000-0000-0000-000000000020",
+                "docs/intro.md",
+                null,
+                "00000000-0000-0000-0000-000000000030",
+              ],
+            ],
+            DOCO_IDENTITY_FIELDS,
+          ),
+        );
+      }
+      if (callCount === 3) return Promise.resolve(neonJson([], []));
+      return Promise.resolve(
+        neonJson(
+          [["Intro", "tools.docolin"]],
+          [
+            { name: "title", dataTypeID: PG_TEXT },
+            { name: "kind", dataTypeID: PG_TEXT },
+          ],
+        ),
+      );
+    };
+
+    let cacheControl: string | undefined;
+    const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+    await runWithDb(handle.db, async () => {
+      await getRawDiscussions({
+        params: { org: "docolin", project: "docolin", path: "intro" },
+        url: new URL(`https://docolin.com${pathname}${search}`),
+        setHeaders: (headers: Record<string, string>) => {
+          cacheControl = headers["cache-control"];
+        },
+      } as never);
+    });
+    await handle.close();
+    return cacheControl;
+  }
+
+  it("caches only canonical ?status queries and canonical pathnames on HTML and raw discussion lists", async () => {
+    for (const q of ["", "?status=open", "?status=closed", "?status=all"]) {
+      expect(await invokeDiscussionListHtml(q)).toContain("public,");
+      expect(await invokeDiscussionListHtml(q, "/de/docolin/docolin/intro/discussions")).toContain(
+        "public,",
+      );
+      expect(await invokeDiscussionListRaw(q)).toContain("public,");
+    }
+    for (const q of ["?", "?status=resolved", "?status=open&utm_source=x", "?utm_source=x"]) {
+      expect(await invokeDiscussionListHtml(q)).toBe("private, no-store");
+      expect(await invokeDiscussionListRaw(q)).toBe("private, no-store");
+    }
+    // Unpurged pathname aliases (/en/..., /fr/raw/..., non-canonical encodings) stay private, no-store.
+    expect(await invokeDiscussionListHtml("", "/en/docolin/docolin/intro/discussions")).toBe(
+      "private, no-store",
+    );
+    expect(await invokeDiscussionListHtml("", "/docolin/docolin/%69ntro/discussions")).toBe(
+      "private, no-store",
+    );
+    expect(await invokeDiscussionListRaw("", "/fr/raw/docolin/docolin/intro/discussions")).toBe(
+      "private, no-store",
+    );
+    expect(await invokeDiscussionListRaw("", "/raw/docolin/docolin/%69ntro/discussions")).toBe(
+      "private, no-store",
+    );
+  });
+
+  it("sets private, no-store on non-canonical raw thread aliases and HTML stale-slug 301 redirects", async () => {
+    async function invokeRawThread(
+      ref: string,
+      search = "",
+      pathname = `/raw/docolin/docolin/intro/discussions/${ref}`,
+    ): Promise<string | undefined> {
+      let callCount = 0;
+      neonConfig.fetchFunction = () => {
+        callCount += 1;
+        if (callCount === 1) return Promise.resolve(neonJson([PROJECT_ROW], PROJECT_FIELDS));
+        if (callCount === 2) {
+          return Promise.resolve(
+            neonJson(
+              [
+                [
+                  "00000000-0000-0000-0000-000000000020",
+                  "docs/intro.md",
+                  null,
+                  "00000000-0000-0000-0000-000000000030",
+                ],
+              ],
+              DOCO_IDENTITY_FIELDS,
+            ),
+          );
+        }
+        if (callCount === 3) return Promise.resolve(neonJson([THREAD_ROW], THREAD_FIELDS));
+        return Promise.resolve(neonJson([], []));
+      };
+      let cacheControl: string | undefined;
+      const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+      await runWithDb(handle.db, async () => {
+        await getRawDiscussionThread({
+          params: { org: "docolin", project: "docolin", path: "intro", ref },
+          url: new URL(`https://docolin.com${pathname}${search}`),
+          setHeaders: (headers: Record<string, string>) => {
+            cacheControl = headers["cache-control"];
+          },
+        } as never);
+      });
+      await handle.close();
+      return cacheControl;
+    }
+
+    expect(await invokeRawThread("7-broken-link")).toContain("public,");
+    expect(await invokeRawThread("7")).toBe("private, no-store");
+    expect(await invokeRawThread("7-old-title")).toBe("private, no-store");
+    expect(await invokeRawThread("7-broken-link", "?")).toBe("private, no-store");
+    expect(await invokeRawThread("7-broken-link", "?utm=1")).toBe("private, no-store");
+    expect(
+      await invokeRawThread(
+        "7-broken-link",
+        "",
+        "/fr/raw/docolin/docolin/intro/discussions/7-broken-link",
+      ),
+    ).toBe("private, no-store");
+
+    // Stale slug on HTML thread route redirects 301 with private, no-store so A -> B -> A cannot loop.
+    async function invokeHtmlThread(
+      ref: string,
+      search = "",
+      pathname = `/docolin/docolin/intro/discussions/${ref}`,
+    ): Promise<{ status: number; cacheControl?: string }> {
+      let callCount = 0;
+      neonConfig.fetchFunction = () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve(
+            neonJson(
+              [
+                [
+                  ...PROJECT_ROW,
+                  "00000000-0000-0000-0000-000000000020",
+                  "docs/intro.md",
+                  null,
+                  "00000000-0000-0000-0000-000000000030",
+                ],
+              ],
+              PROJECT_DOCO_FIELDS,
+            ),
+          );
+        }
+        if (callCount === 2) return Promise.resolve(neonJson([THREAD_ROW], THREAD_FIELDS));
+        if (callCount === 3) return Promise.resolve(neonJson([], []));
+        if (callCount === 4) {
+          return Promise.resolve(
+            neonJson(
+              [["Intro", "tools.docolin"]],
+              [
+                { name: "title", dataTypeID: PG_TEXT },
+                { name: "kind", dataTypeID: PG_TEXT },
+              ],
+            ),
+          );
+        }
+        return Promise.resolve(neonJson([], []));
+      };
+      let cacheControl: string | undefined;
+      let status = 200;
+      const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+      await runWithDb(handle.db, async () => {
+        try {
+          await loadDiscussionThread({
+            params: { org: "docolin", project: "docolin", path: "intro", ref },
+            url: new URL(`https://docolin.com${pathname}${search}`),
+            isDataRequest: false,
+            setHeaders: (headers: Record<string, string>) => {
+              cacheControl = headers["cache-control"];
+            },
+          } as never);
+        } catch (err) {
+          status = (err as { status?: number }).status ?? 500;
+        }
+      });
+      await handle.close();
+      return { status, cacheControl };
+    }
+
+    const staleRedirect = await invokeHtmlThread("7-old-title");
+    expect(staleRedirect.status).toBe(301);
+    expect(staleRedirect.cacheControl).toBe("private, no-store");
+
+    const canonicalHtml = await invokeHtmlThread("7-broken-link");
+    expect(canonicalHtml.status).toBe(200);
+    expect(canonicalHtml.cacheControl).toContain("public,");
+
+    const localizedDeHtml = await invokeHtmlThread(
+      "7-broken-link",
+      "",
+      "/de/docolin/docolin/intro/discussions/7-broken-link",
+    );
+    expect(localizedDeHtml.status).toBe(200);
+    expect(localizedDeHtml.cacheControl).toContain("public,");
+
+    const explicitEnHtml = await invokeHtmlThread(
+      "7-broken-link",
+      "",
+      "/en/docolin/docolin/intro/discussions/7-broken-link",
+    );
+    expect(explicitEnHtml.status).toBe(200);
+    expect(explicitEnHtml.cacheControl).toBe("private, no-store");
+
+    const bareQuestionHtml = await invokeHtmlThread("7-broken-link", "?");
+    expect(bareQuestionHtml.status).toBe(200);
+    expect(bareQuestionHtml.cacheControl).toBe("private, no-store");
+
+    const queryHtml = await invokeHtmlThread("7-broken-link", "?utm=1");
+    expect(queryHtml.status).toBe(200);
+    expect(queryHtml.cacheControl).toBe("private, no-store");
+  });
+
+  it("gates /api/discussions/edits/[kind]/[id] public caching on canonical pathname, lowercase UUID, and no query", async () => {
+    async function invokeEdits(
+      id: string,
+      search = "",
+      pathname = `/api/discussions/edits/discussion/${id}`,
+    ): Promise<string | undefined> {
+      let callCount = 0;
+      neonConfig.fetchFunction = () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve(
+            neonJson(
+              [["00000000-0000-0000-0000-000000000099"]],
+              [{ name: "id", dataTypeID: PG_TEXT }],
+            ),
+          );
+        }
+        return Promise.resolve(neonJson([], []));
+      };
+      let cacheControl: string | undefined;
+      const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+      await runWithDb(handle.db, async () => {
+        await getDiscussionEdits({
+          params: { kind: "discussion", id },
+          url: new URL(`https://docolin.com${pathname}${search}`),
+          setHeaders: (headers: Record<string, string>) => {
+            cacheControl = headers["cache-control"];
+          },
+        } as never);
+      });
+      await handle.close();
+      return cacheControl;
+    }
+
+    const canonicalId = "00000000-0000-0000-0000-000000000099";
+    expect(await invokeEdits(canonicalId)).toContain("public,");
+    expect(await invokeEdits(canonicalId, "?")).toBe("private, no-store");
+    expect(await invokeEdits(canonicalId, "?utm=1")).toBe("private, no-store");
+    expect(
+      await invokeEdits(canonicalId, "", `/de/api/discussions/edits/discussion/${canonicalId}`),
+    ).toBe("private, no-store");
+    expect(await invokeEdits("00000000-0000-0000-0000-00000000009A")).toBe("private, no-store");
+    expect(await invokeEdits("00000000000000000000000000000099")).toBe("private, no-store");
+  });
+
+  it("returns editHistoryTarget from resolveTarget for parent posts, replies, and edit rows", async () => {
+    const { resolveTarget } = await import("./moderation");
+
+    // Parent discussion hide must purge /api/discussions/edits/discussion/{id}.
+    neonConfig.fetchFunction = () =>
+      Promise.resolve(
+        neonJson(
+          [
+            [
+              "00000000-0000-0000-0000-000000000099",
+              "00000000-0000-0000-0000-000000000020",
+              "00000000-0000-0000-0000-000000000002",
+            ],
+          ],
+          [
+            { name: "id", dataTypeID: PG_TEXT },
+            { name: "doco_id", dataTypeID: PG_TEXT },
+            { name: "created_by_user_id", dataTypeID: PG_TEXT },
+          ],
+        ),
+      );
+    const handleParentDisc = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+    const parentDisc = await runWithDb(handleParentDisc.db, () =>
+      resolveTarget("discussion", "00000000-0000-0000-0000-000000000099"),
+    );
+    await handleParentDisc.close();
+    expect(parentDisc?.editHistoryTarget).toEqual({
+      kind: "discussion",
+      id: "00000000-0000-0000-0000-000000000099",
+    });
+
+    // Parent reply hide must purge /api/discussions/edits/reply/{id}.
+    neonConfig.fetchFunction = () =>
+      Promise.resolve(
+        neonJson(
+          [
+            [
+              "00000000-0000-0000-0000-000000000088",
+              "00000000-0000-0000-0000-000000000020",
+              "00000000-0000-0000-0000-000000000002",
+            ],
+          ],
+          [
+            { name: "id", dataTypeID: PG_TEXT },
+            { name: "doco_id", dataTypeID: PG_TEXT },
+            { name: "created_by_user_id", dataTypeID: PG_TEXT },
+          ],
+        ),
+      );
+    const handleParentReply = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+    const parentReply = await runWithDb(handleParentReply.db, () =>
+      resolveTarget("discussion_reply", "00000000-0000-0000-0000-000000000088"),
+    );
+    await handleParentReply.close();
+    expect(parentReply?.editHistoryTarget).toEqual({
+      kind: "reply",
+      id: "00000000-0000-0000-0000-000000000088",
+    });
+
+    neonConfig.fetchFunction = () =>
+      Promise.resolve(
+        neonJson(
+          [
+            [
+              "00000000-0000-0000-0000-000000000020",
+              "00000000-0000-0000-0000-000000000002",
+              "00000000-0000-0000-0000-000000000099",
+            ],
+          ],
+          [
+            { name: "doco_id", dataTypeID: PG_TEXT },
+            { name: "edited_by_user_id", dataTypeID: PG_TEXT },
+            { name: "discussion_id", dataTypeID: PG_TEXT },
+          ],
+        ),
+      );
+    const handle1 = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+    const discEdit = await runWithDb(handle1.db, () =>
+      resolveTarget("discussion_edit", "00000000-0000-0000-0000-000000000111"),
+    );
+    await handle1.close();
+    expect(discEdit?.editHistoryTarget).toEqual({
+      kind: "discussion",
+      id: "00000000-0000-0000-0000-000000000099",
+    });
+
+    neonConfig.fetchFunction = () =>
+      Promise.resolve(
+        neonJson(
+          [
+            [
+              "00000000-0000-0000-0000-000000000020",
+              "00000000-0000-0000-0000-000000000002",
+              "00000000-0000-0000-0000-000000000088",
+            ],
+          ],
+          [
+            { name: "doco_id", dataTypeID: PG_TEXT },
+            { name: "edited_by_user_id", dataTypeID: PG_TEXT },
+            { name: "discussion_reply_id", dataTypeID: PG_TEXT },
+          ],
+        ),
+      );
+    const handle2 = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+    const replyEdit = await runWithDb(handle2.db, () =>
+      resolveTarget("discussion_reply_edit", "00000000-0000-0000-0000-000000000222"),
+    );
+    await handle2.close();
+    expect(replyEdit?.editHistoryTarget).toEqual({
+      kind: "reply",
+      id: "00000000-0000-0000-0000-000000000088",
+    });
+  });
+
+  it("gates /og/doco/[org]/[project]/[...path] public caching on canonical pathname and empty query", async () => {
+    async function invokeOgDoco(
+      pathname: string,
+      search = "",
+    ): Promise<{ status: number; cacheControl: string | null }> {
+      let callCount = 0;
+      neonConfig.fetchFunction = () => {
+        callCount += 1;
+        if (callCount === 1) return Promise.resolve(neonJson([PROJECT_ROW], PROJECT_FIELDS));
+        if (callCount === 2) {
+          return Promise.resolve(
+            neonJson(
+              [
+                [
+                  "00000000-0000-0000-0000-000000000020",
+                  "docs/intro.md",
+                  null,
+                  "00000000-0000-0000-0000-000000000030",
+                ],
+              ],
+              DOCO_IDENTITY_FIELDS,
+            ),
+          );
+        }
+        return Promise.resolve(
+          neonJson(
+            [["Intro", "tools.docolin", "guide", "{}", "0.92", "[]"]],
+            [
+              { name: "title", dataTypeID: PG_TEXT },
+              { name: "kind", dataTypeID: PG_TEXT },
+              { name: "type", dataTypeID: PG_TEXT },
+              { name: "applies_to", dataTypeID: PG_TEXT_ARRAY },
+              { name: "verification_score", dataTypeID: PG_FLOAT8 },
+              { name: "authors", dataTypeID: PG_JSONB },
+            ],
+          ),
+        );
+      };
+      const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+      try {
+        const res = await runWithDb(handle.db, () =>
+          getOgDoco({
+            params: { org: "docolin", project: "docolin", path: "intro" },
+            url: new URL(`https://docolin.com${pathname}${search}`),
+          } as never),
+        );
+        return { status: res.status, cacheControl: res.headers.get("cache-control") };
+      } finally {
+        await handle.close();
+      }
+    }
+
+    expect(await invokeOgDoco("/og/doco/docolin/docolin/intro")).toEqual({
+      status: 200,
+      cacheControl: "public, max-age=3600, s-maxage=2592000",
+    });
+    expect(await invokeOgDoco("/fr/og/doco/docolin/docolin/intro")).toEqual({
+      status: 200,
+      cacheControl: "private, no-store",
+    });
+    expect(await invokeOgDoco("/og/doco/docolin/docolin/%69ntro")).toEqual({
+      status: 200,
+      cacheControl: "private, no-store",
+    });
+    expect(await invokeOgDoco("/og/doco/docolin/docolin/intro", "?")).toEqual({
+      status: 200,
+      cacheControl: "private, no-store",
+    });
+    expect(await invokeOgDoco("/og/doco/docolin/docolin/intro", "?utm=1")).toEqual({
+      status: 200,
+      cacheControl: "private, no-store",
+    });
+  });
+
+  it("publicly caches /api/doco-preview for doco paths containing apostrophes", async () => {
+    const apostrophePath = "guides/pango's-guide";
+    const apostropheSource = `docs/${apostrophePath}.md`;
+    let callCount = 0;
+    neonConfig.fetchFunction = (_input: unknown, init?: RequestInit) => {
+      callCount += 1;
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+        params?: unknown[];
+      };
+      if (callCount === 1) return Promise.resolve(neonJson([PROJECT_ROW], PROJECT_FIELDS));
+      if (callCount === 2) {
+        const matched = (body.params ?? []).includes(apostropheSource);
+        return Promise.resolve(
+          neonJson(
+            matched
+              ? [
+                  [
+                    "00000000-0000-0000-0000-000000000020",
+                    apostropheSource,
+                    null,
+                    "00000000-0000-0000-0000-000000000030",
+                  ],
+                ]
+              : [],
+            DOCO_IDENTITY_FIELDS,
+          ),
+        );
+      }
+      return Promise.resolve(
+        neonJson(
+          [["Pango's Guide", "Overview", "tools.docolin"]],
+          [
+            { name: "title", dataTypeID: PG_TEXT },
+            { name: "description", dataTypeID: PG_TEXT },
+            { name: "kind", dataTypeID: PG_TEXT },
+          ],
+        ),
+      );
+    };
+
+    const previewUrl = publicLatestUrls({
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: apostrophePath,
+    }).find((u) => u.includes("/api/doco-preview"));
+    expect(previewUrl).toBeDefined();
+    if (previewUrl === undefined) throw new Error("missing preview URL");
+
+    let cacheControl: string | undefined;
+    const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+    await runWithDb(handle.db, async () => {
+      const res = await getDocoPreview({
+        url: new URL(previewUrl),
+        setHeaders: (headers: Record<string, string>) => {
+          cacheControl = headers["cache-control"];
+        },
+      } as never);
+      expect(res.status).toBe(200);
+    });
+    await handle.close();
+    expect(cacheControl).toContain("public,");
+  });
+
+  it("returns the canonical DB UUID from editReply even when given an uppercase UUID", async () => {
+    const canonicalId = "00000000-0000-4000-8000-0000000000ab";
+    const uppercaseId = "00000000-0000-4000-8000-0000000000AB";
+    const fakeTx = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () =>
+              Promise.resolve([
+                {
+                  id: canonicalId,
+                  createdByUserId: "user-1",
+                  bodyText: "old",
+                  bodyFormat: "markdown",
+                },
+              ]),
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: () => Promise.resolve(),
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => Promise.resolve(),
+        }),
+      }),
+    };
+    const fakeDb = {
+      transaction: <T>(fn: (tx: typeof fakeTx) => Promise<T>) => fn(fakeTx),
+    };
+
+    const res = await runWithDb(fakeDb as never, () =>
+      editReply({ replyId: uppercaseId, bodyText: "new", userId: "user-1" }),
+    );
+    expect(res).toEqual({ ok: true, id: canonicalId });
   });
 });

@@ -73,6 +73,9 @@ export interface ResolvedTarget {
   docoId: string;
   // The content's author (null for version rows synced without a creator).
   authorUserId: string | null;
+  // Post or reply whose `/api/discussions/edits/{kind}/{id}` response depends
+  // on this target, set for discussions, replies, and their edit-history rows.
+  editHistoryTarget?: { kind: "discussion" | "reply"; id: string };
 }
 
 // Resolves a target to the doco it belongs to (for moderator scoping) and its
@@ -85,20 +88,40 @@ export async function resolveTarget(
   switch (targetType) {
     case "discussion": {
       const r = await db
-        .select({ docoId: discussions.docoId, author: discussions.createdByUserId })
+        .select({
+          id: discussions.id,
+          docoId: discussions.docoId,
+          author: discussions.createdByUserId,
+        })
         .from(discussions)
         .where(eq(discussions.id, targetId))
         .limit(1);
-      return r[0] ? { docoId: r[0].docoId, authorUserId: r[0].author } : null;
+      return r[0]
+        ? {
+            docoId: r[0].docoId,
+            authorUserId: r[0].author,
+            editHistoryTarget: { kind: "discussion", id: r[0].id },
+          }
+        : null;
     }
     case "discussion_reply": {
       const r = await db
-        .select({ docoId: discussions.docoId, author: discussionReplies.createdByUserId })
+        .select({
+          id: discussionReplies.id,
+          docoId: discussions.docoId,
+          author: discussionReplies.createdByUserId,
+        })
         .from(discussionReplies)
         .innerJoin(discussions, eq(discussions.id, discussionReplies.discussionId))
         .where(eq(discussionReplies.id, targetId))
         .limit(1);
-      return r[0] ? { docoId: r[0].docoId, authorUserId: r[0].author } : null;
+      return r[0]
+        ? {
+            docoId: r[0].docoId,
+            authorUserId: r[0].author,
+            editHistoryTarget: { kind: "reply", id: r[0].id },
+          }
+        : null;
     }
     case "version": {
       const r = await db
@@ -110,16 +133,30 @@ export async function resolveTarget(
     }
     case "discussion_edit": {
       const r = await db
-        .select({ docoId: discussions.docoId, author: discussionEdits.editedByUserId })
+        .select({
+          docoId: discussions.docoId,
+          author: discussionEdits.editedByUserId,
+          discussionId: discussionEdits.discussionId,
+        })
         .from(discussionEdits)
         .innerJoin(discussions, eq(discussions.id, discussionEdits.discussionId))
         .where(eq(discussionEdits.id, targetId))
         .limit(1);
-      return r[0] ? { docoId: r[0].docoId, authorUserId: r[0].author } : null;
+      return r[0]
+        ? {
+            docoId: r[0].docoId,
+            authorUserId: r[0].author,
+            editHistoryTarget: { kind: "discussion", id: r[0].discussionId },
+          }
+        : null;
     }
     case "discussion_reply_edit": {
       const r = await db
-        .select({ docoId: discussions.docoId, author: discussionReplyEdits.editedByUserId })
+        .select({
+          docoId: discussions.docoId,
+          author: discussionReplyEdits.editedByUserId,
+          replyId: discussionReplyEdits.discussionReplyId,
+        })
         .from(discussionReplyEdits)
         .innerJoin(
           discussionReplies,
@@ -128,7 +165,13 @@ export async function resolveTarget(
         .innerJoin(discussions, eq(discussions.id, discussionReplies.discussionId))
         .where(eq(discussionReplyEdits.id, targetId))
         .limit(1);
-      return r[0] ? { docoId: r[0].docoId, authorUserId: r[0].author } : null;
+      return r[0]
+        ? {
+            docoId: r[0].docoId,
+            authorUserId: r[0].author,
+            editHistoryTarget: { kind: "reply", id: r[0].replyId },
+          }
+        : null;
     }
   }
 }
@@ -337,7 +380,12 @@ export async function submitReport(args: {
 }
 
 export type DeletionRequestResult =
-  | { ok: true; hidden: boolean; wasDiscussion: boolean }
+  | {
+      ok: true;
+      hidden: boolean;
+      wasDiscussion: boolean;
+      editHistoryTarget?: { kind: "discussion" | "reply"; id: string };
+    }
   | { ok: false; reason: "not_found" | "forbidden" | "invalid_reason" };
 
 // Files a deletion request. Two callers converge here:
@@ -414,5 +462,10 @@ export async function fileDeletionRequest(args: {
     }
   });
 
-  return { ok: true, hidden, wasDiscussion: args.targetType === "discussion" };
+  return {
+    ok: true,
+    hidden,
+    wasDiscussion: args.targetType === "discussion",
+    editHistoryTarget: target.editHistoryTarget,
+  };
 }
