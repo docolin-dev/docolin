@@ -2,6 +2,8 @@
 # every category; only Authoring is expanded here (with its docos grouped), the
 # rest are swap links.
 sitemap:
+  - title: Home
+    url: ../index.md
   - title: Tutorial
     url: ../tutorial/overview.md
   - title: Concepts

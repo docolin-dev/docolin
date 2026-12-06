@@ -2,6 +2,8 @@
 
 > Documentation that proves itself. An open commons for technical knowledge, verified on real systems, owned by no one, read by humans and AI.
 
+**Documentation:** [docolin.com/docolin/docolin](https://docolin.com/docolin/docolin) (source in [`./docs`](./docs/index.md))
+
 ## The vision
 
 Knowledge on the internet in 2026 is fragmented and stale. ArchWiki is technically the best Linux resource but scares newcomers. Friendly resources are scattered blog posts with no structure. AI hallucinates because there's no clean, current, community-verified dataset to ground against. Contributors burn out as LLMs scrape their work without attribution.
