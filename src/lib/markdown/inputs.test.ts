@@ -1,9 +1,13 @@
 import { describe, it, expect } from "bun:test";
 import {
+  inputFieldMode,
+  inputFieldType,
   parseDeclarationLine,
   parseDeclarations,
   resolveVars,
+  validateInputValue,
   isValidVarName,
+  type InputDeclaration,
   type VarDeclaration,
 } from "./inputs.ts";
 import { evaluateExpression } from "./expr.ts";
@@ -148,6 +152,52 @@ describe("resolveVars", () => {
     const { tainted } = resolveVars(declarations, { n: "abc", site: "-bad.example" }, evaluate);
     expect(tainted.has("n")).toBe(true);
     expect(tainted.has("site")).toBe(true);
+    expect(resolveVars(declarations, { n: "   " }, evaluate).tainted.has("n")).toBe(true);
+  });
+
+  it("accepts a single locale decimal comma in number inputs and rejects thousands groupings or mixed separators", () => {
+    const declarations = decls([
+      "ratio: Ratio { type=number min=-10 max=10 }",
+      "doubled := ratio * 2",
+    ]);
+
+    const pos = resolveVars(declarations, { ratio: "1,5" }, evaluate);
+    expect(pos.tainted.size).toBe(0);
+    expect(pos.values.ratio).toBe(1.5);
+    expect(pos.values.doubled).toBe(3);
+
+    const neg = resolveVars(declarations, { ratio: "-1,5" }, evaluate);
+    expect(neg.tainted.size).toBe(0);
+    expect(neg.values.ratio).toBe(-1.5);
+
+    const small = resolveVars(declarations, { ratio: "0,125" }, evaluate);
+    expect(small.tainted.size).toBe(0);
+    expect(small.values.ratio).toBe(0.125);
+
+    const sci = resolveVars(declarations, { ratio: "1,5e-1" }, evaluate);
+    expect(sci.tainted.size).toBe(0);
+    expect(sci.values.ratio).toBe(0.15);
+
+    const outOfBounds = resolveVars(declarations, { ratio: "10,5" }, evaluate);
+    expect(outOfBounds.tainted.has("ratio")).toBe(true);
+
+    const ratioDecl = declarations[0] as InputDeclaration;
+    for (const invalid of [
+      "1,000",
+      "4,096",
+      "-12,345",
+      "1,000e3",
+      "1,000E-2",
+      "1,000,000",
+      "1,2.3",
+      ",",
+      "-,",
+    ]) {
+      expect(validateInputValue(ratioDecl, invalid)).toBe("number");
+      expect(resolveVars(declarations, { ratio: invalid }, evaluate).tainted.has("ratio")).toBe(
+        true,
+      );
+    }
   });
 
   it("selects validate against options and booleans coerce to real booleans", () => {
@@ -216,5 +266,45 @@ describe("resolveVars", () => {
     const { errors, values } = resolveVars(declarations, {}, evaluate);
     expect(errors.b).toContain("depends on a variable with an error");
     expect("b" in values).toBe(false);
+  });
+});
+
+describe("inputFieldType and inputFieldMode", () => {
+  const inputDecl = (line: string): InputDeclaration => {
+    const parsed = parseDeclarationLine(line);
+    if ("problem" in parsed || parsed.decl.kind !== "input") {
+      throw new Error(`expected input declaration: ${line}`);
+    }
+    return parsed.decl;
+  };
+
+  it("renders number and text fields as text, and masks secrets until revealed", () => {
+    const num = inputDecl("port: Port { type=number min=1 max=65535 }");
+    const txt = inputDecl("host: Host");
+    const secret = inputDecl("token: Token { secret }");
+    const secretNum = inputDecl("pin: PIN { type=number secret min=0 }");
+
+    expect(inputFieldType(num, false)).toBe("text");
+    expect(inputFieldType(txt, false)).toBe("text");
+    expect(inputFieldType(secret, false)).toBe("password");
+    expect(inputFieldType(secret, true)).toBe("text");
+    expect(inputFieldType(secretNum, false)).toBe("password");
+    expect(inputFieldType(secretNum, true)).toBe("text");
+  });
+
+  it("enables decimal inputmode only for numeric fields with non-negative bounds", () => {
+    const zeroMin = inputDecl("count: Count { type=number min=0 }");
+    const positiveMin = inputDecl("port: Port { type=number min=1 max=65535 }");
+    const negativeMin = inputDecl("offset: Offset { type=number min=-100 max=100 }");
+    const unbounded = inputDecl("delta: Delta { type=number }");
+    const text = inputDecl("host: Host");
+    const date = inputDecl("day: Day { type=date }");
+
+    expect(inputFieldMode(zeroMin)).toBe("decimal");
+    expect(inputFieldMode(positiveMin)).toBe("decimal");
+    expect(inputFieldMode(negativeMin)).toBeUndefined();
+    expect(inputFieldMode(unbounded)).toBeUndefined();
+    expect(inputFieldMode(text)).toBeUndefined();
+    expect(inputFieldMode(date)).toBeUndefined();
   });
 });

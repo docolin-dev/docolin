@@ -17,6 +17,8 @@
   import { m } from "$paraglide/messages";
   import { SvelteSet } from "svelte/reactivity";
   import {
+    inputFieldMode,
+    inputFieldType,
     validateInputValue,
     type VarDeclaration,
     type InputDeclaration,
@@ -41,13 +43,7 @@
   const computed = $derived(declarations.filter((decl) => decl.kind === "computed"));
 
   const revealed = new SvelteSet<string>();
-  const touched = new SvelteSet<string>();
   let derivedOpen = $state(false);
-
-  function fieldType(decl: InputDeclaration): string {
-    if (decl.secret) return revealed.has(decl.name) ? "text" : "password";
-    return decl.type === "number" ? "number" : "text";
-  }
 
   const MESSAGES: Record<InputProblem, (decl: InputDeclaration) => string> = {
     number: () => m.doco_inputs_error_number(),
@@ -62,17 +58,9 @@
     boolean: () => m.doco_inputs_error_boolean(),
   };
 
-  // What the field shows: the reader's own value (even a cleared one) wins,
-  // else the declared default. Own-key check so inherited names never leak in.
-  function currentValue(decl: InputDeclaration): string {
-    return Object.hasOwn(store.inputValues, decl.name)
-      ? store.inputValues[decl.name]
-      : (decl.defaultValue ?? "");
-  }
-
   function message(decl: InputDeclaration): string {
-    if (!touched.has(decl.name)) return "";
-    const code = validateInputValue(decl, store.inputValues[decl.name] ?? "");
+    if (!store.touched.has(decl.name)) return "";
+    const code = validateInputValue(decl, store.displayValue(decl));
     return code === null ? "" : MESSAGES[code](decl);
   }
 
@@ -95,24 +83,24 @@
             <div class="flex h-9 items-center">
               <Switch
                 id={`doco-input-${decl.name}`}
-                checked={currentValue(decl) === "true"}
+                checked={store.displayValue(decl) === "true"}
                 onCheckedChange={(checked: boolean) => {
                   store.setValue(decl.name, checked ? "true" : "false");
-                  touched.add(decl.name);
+                  store.touched.add(decl.name);
                 }}
               />
             </div>
           {:else if decl.type === "select"}
             <Select.Root
               type="single"
-              value={currentValue(decl)}
+              value={store.displayValue(decl)}
               onValueChange={(picked: string) => {
                 store.setValue(decl.name, picked);
-                touched.add(decl.name);
+                store.touched.add(decl.name);
               }}
             >
               <Select.Trigger id={`doco-input-${decl.name}`} class="w-full">
-                {currentValue(decl).length > 0 ? currentValue(decl) : (decl.placeholder ?? "")}
+                {store.displayValue(decl) || (decl.placeholder ?? "")}
               </Select.Trigger>
               <Select.Content>
                 {#each decl.options ?? [] as option (option)}
@@ -124,14 +112,15 @@
             <div class="relative flex-1">
               <Input
                 id={`doco-input-${decl.name}`}
-                type={fieldType(decl)}
+                type={inputFieldType(decl, revealed.has(decl.name))}
+                inputmode={inputFieldMode(decl)}
                 placeholder={decl.placeholder ?? undefined}
-                value={currentValue(decl)}
+                value={store.displayValue(decl)}
                 oninput={(event: Event & { currentTarget: EventTarget & HTMLInputElement }) => {
                   store.setValue(decl.name, event.currentTarget.value);
                 }}
                 onblur={() => {
-                  touched.add(decl.name);
+                  store.touched.add(decl.name);
                 }}
                 class={decl.type === "color" ? "pl-9" : decl.type === "date" ? "pr-9" : ""}
               />
@@ -139,7 +128,7 @@
                 <!-- The in-field swatch opens docolin's own picker; typing any CSS
                    color in the field stays first-class. -->
                 <ColorPicker
-                  value={currentValue(decl)}
+                  value={store.displayValue(decl)}
                   onPick={(color: string) => {
                     store.setValue(decl.name, color);
                   }}
@@ -147,7 +136,7 @@
               {/if}
               {#if decl.type === "date"}
                 <DatePicker
-                  value={currentValue(decl)}
+                  value={store.displayValue(decl)}
                   onPick={(iso: string) => {
                     store.setValue(decl.name, iso);
                   }}
