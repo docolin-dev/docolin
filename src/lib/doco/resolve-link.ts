@@ -1,6 +1,6 @@
 import { isRelativePath, resolveRelativePath } from "$lib/sync/path-resolve";
 import { isDocoFile } from "$lib/sync/file-scope";
-import { pathFromSourcePath } from "$lib/doco-urls";
+import { isProjectIndexPath, pathFromSourcePath } from "$lib/doco-urls";
 import { forgeSourceUrl, type ForgeRef } from "$lib/git/edit-url";
 import type { SitemapNode } from "$lib/sync/sitemap-schema";
 
@@ -59,7 +59,11 @@ export function resolveLink(rawUrl: string, ctx: LinkResolveContext): string {
 
   const repoPath = resolveRelativePath(ctx.docoPath, path);
   if (isDocoFile(repoPath, ctx.subpath, ctx.allowMdx)) {
-    return `${ctx.websiteBase}/${pathFromSourcePath(repoPath, ctx.subpath)}${fragment}`;
+    const docoPath = pathFromSourcePath(repoPath, ctx.subpath);
+    const target = isProjectIndexPath(docoPath)
+      ? ctx.websiteBase
+      : `${ctx.websiteBase}/${docoPath}`;
+    return `${target}${fragment}`;
   }
   if (ctx.forge.kind === "preview") {
     return `${ctx.forge.blobBase}/${encodeRepoPath(repoPath)}${fragment}`;

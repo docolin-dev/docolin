@@ -15,7 +15,7 @@
   import Check from "@lucide/svelte/icons/check";
   import { Button } from "$lib/components/ui/button/index.js";
   import { buildPerFilePrompt, buildAllErrorsPrompt, type PromptIssue } from "$lib/sync/ai-prompt";
-  import { pathFromSourcePath } from "$lib/doco-urls";
+  import { docoPublicPath, pathFromSourcePath } from "$lib/doco-urls";
   import { forgeEditUrl } from "$lib/git/edit-url";
 
   // URL-derived identity for the immediate-render header.
@@ -158,7 +158,9 @@
   }
 
   function docoUrl(pathInSource: string, subpath: string | null): string {
-    return localizeHref(`/${orgSlug}/${projectSlug}/${pathFromSourcePath(pathInSource, subpath)}`);
+    return localizeHref(
+      docoPublicPath(orgSlug, projectSlug, pathFromSourcePath(pathInSource, subpath)),
+    );
   }
 
   function extractIssues(details: unknown): PromptIssue[] | null {

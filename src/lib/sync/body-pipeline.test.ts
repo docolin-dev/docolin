@@ -154,4 +154,45 @@ describe("convertBody still rewrites images and links", () => {
     });
     expect(out).toContain("/network/firewall/setup");
   });
+
+  it("rewrites Mintlify bare / and /#fragment links through rewriteAbsoluteLink", async () => {
+    const out = await convertBody("Go [Home](/) or [Install](/#install).\n", {
+      rewriteImageUrl: (url) => Promise.resolve(url),
+      rewriteLink: (url) => url,
+      rewriteAbsoluteLink: (url) => (url === "/" ? "/notra/notra" : `/notra/notra${url}`),
+    });
+    expect(out).toContain("[Home](/notra/notra)");
+    expect(out).toContain("[Install](/notra/notra#install)");
+  });
+
+  it("rewrites reference-style link definitions (relative and Mintlify root-absolute)", async () => {
+    const md = "See [Guide][guide] and [Home][home].\n\n[guide]: ./guide.md\n[home]: /\n";
+    const out = await convertBody(md, {
+      rewriteImageUrl: (url) => Promise.resolve(url),
+      rewriteLink: (url) =>
+        resolveLink(url, {
+          docoPath: "docs/index.md",
+          subpath: "docs",
+          allowMdx: true,
+          websiteBase: "/acme/manual",
+          forge: { kind: "repo", repoUrl: "https://github.com/acme/manual", ref: { commit: "x" } },
+        }),
+      rewriteAbsoluteLink: (url) => (url === "/" ? "/acme/manual" : `/acme/manual${url}`),
+    });
+    expect(out).toContain("[guide]: /acme/manual/guide");
+    expect(out).toContain("[home]: /acme/manual");
+    expect(out).not.toContain("./guide.md");
+  });
+
+  it("keeps a definition untouched for imageReference when shared with a linkReference", async () => {
+    const md = '[View logo][logo] ![Logo][logo]\n\n[logo]: /favicon.svg "Site Logo"\n';
+    const out = await convertBody(md, {
+      rewriteImageUrl: (url) => Promise.resolve(url),
+      rewriteLink: (url) => url,
+      rewriteAbsoluteLink: (url) => (url === "/" ? "/acme/manual" : `/acme/manual${url}`),
+    });
+    expect(out).toContain('[View logo](/acme/manual/favicon.svg "Site Logo")');
+    expect(out).toContain("![Logo][logo]");
+    expect(out).toContain('[logo]: /favicon.svg "Site Logo"');
+  });
 });

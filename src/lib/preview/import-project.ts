@@ -13,7 +13,7 @@ import {
 } from "$lib/sync/mintlify/detect";
 import { navToSitemap } from "$lib/sync/mintlify/nav-to-sitemap";
 import { mintlifyMdxToDocoSource, hasDocolinFrontmatter } from "$lib/sync/mintlify/convert";
-import { pathFromSourcePath } from "$lib/doco-urls";
+import { PROJECT_INDEX_PATH, docoPublicPath, pathFromSourcePath } from "$lib/doco-urls";
 import type { DocoFrontmatter } from "$lib/sync/frontmatter-schema";
 import type { Sitemap } from "$lib/sync/sitemap-schema";
 import type { LocalFileSource } from "./local-source";
@@ -67,12 +67,58 @@ export interface ImportedProject {
   mintlify: { iconLibrary: MintlifyIconLibrary } | null;
 }
 
-// The path to land on when opening a project: the first doco, or the first
-// errored doco (so its error shows), or null when the folder has neither.
+// The path to land on when opening a project: the project-root index when
+// present, otherwise the first doco, or the first errored doco (so its error
+// shows), or null when the folder has neither.
 export function firstDocoPath(project: ImportedProject): string | null {
+  if (project.docos.has(PROJECT_INDEX_PATH)) return PROJECT_INDEX_PATH;
   const doco = project.docos.keys().next().value;
   if (doco !== undefined) return doco;
+  if (project.errors.has(PROJECT_INDEX_PATH)) return PROJECT_INDEX_PATH;
   return project.errors.keys().next().value ?? null;
+}
+
+/** True when the imported project has a project-root `index` doco (valid or
+ *  errored), so the bare `/preview/{id}` route resolves it in place. */
+export function hasProjectIndex(project: ImportedProject): boolean {
+  return project.docos.has(PROJECT_INDEX_PATH) || project.errors.has(PROJECT_INDEX_PATH);
+}
+
+/** Canonical preview URL for a doco path: project-root `index` (or empty/null)
+ *  maps to the bare `/preview/{projectId}`, matching production `/{org}/{project}`. */
+export function previewDocoHref(
+  projectId: string,
+  pathFromProjectRoot: string | null | undefined,
+): string {
+  if (
+    pathFromProjectRoot === null ||
+    pathFromProjectRoot === undefined ||
+    pathFromProjectRoot === ""
+  ) {
+    return `/preview/${projectId}`;
+  }
+  return docoPublicPath("preview", projectId, pathFromProjectRoot);
+}
+
+/** Maps a preview `[...path]` param to the project's doco/error lookup key.
+ *  An empty rest param always resolves `PROJECT_INDEX_PATH`, so navigating to
+ *  `/preview/{id}` when no root index exists reports `doco_not_found` instead
+ *  of silently rendering another doco. */
+export function resolvePreviewRouteKey(routePath: string): string {
+  return routePath === "" ? PROJECT_INDEX_PATH : routePath;
+}
+
+/** Returns the preview URL to redirect to when opening or recovering a session
+ *  at the bare `/preview/{id}` route for a project without a root `index`
+ *  (valid or errored), or null when the current route should stay in place. */
+export function barePreviewRedirectHref(
+  routePath: string,
+  projectId: string,
+  project: ImportedProject,
+): string | null {
+  if (routePath !== "" || hasProjectIndex(project)) return null;
+  const first = firstDocoPath(project);
+  return first === null ? null : previewDocoHref(projectId, first);
 }
 
 export interface ImportOptions {

@@ -118,7 +118,7 @@ describe("parseMintlifyConfig + navToSitemap", () => {
     expect(sitemap).toEqual([
       {
         title: "Documentation",
-        children: [{ title: "Get started", children: [{ title: "Index", url: "/o/p/index" }] }],
+        children: [{ title: "Get started", children: [{ title: "Index", url: "/o/p" }] }],
       },
     ]);
   });

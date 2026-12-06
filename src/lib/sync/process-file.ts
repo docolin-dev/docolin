@@ -18,8 +18,13 @@ import { makeImageArchiver, type SyncFileErrorRecord } from "./media-archive";
 import { resolveDocoSitemap, type SitemapResolution } from "./sitemap";
 import { mintlifyMdxToDocoSource, hasDocolinFrontmatter } from "./mintlify/convert";
 import type { MintlifyIconLibrary } from "./mintlify/detect";
-import { resolveLink, resolveSitemapLinks, type LinkResolveContext } from "$lib/doco/resolve-link";
-import { pathFromSourcePath } from "$lib/doco-urls";
+import {
+  resolveLink,
+  resolveSitemapLinks,
+  splitFragment,
+  type LinkResolveContext,
+} from "$lib/doco/resolve-link";
+import { docoPublicPath, pathFromSourcePath } from "$lib/doco-urls";
 import type { Sitemap } from "./sitemap-schema";
 
 // Per-file processing for a single doco. Called by the sync orchestrator for
@@ -214,8 +219,15 @@ export async function processFile(
     // Mintlify links are root-absolute to the docs root (`/devtools/mcp`); map
     // them to this project's URL space. docolin repos leave `/` links alone.
     rewriteAbsoluteLink: ctx.mintlify
-      ? (url) =>
-          `/${ctx.orgSlug}/${ctx.projectSlug}/${pathFromSourcePath(url.startsWith("/") ? url.slice(1) : url, null)}`
+      ? (url) => {
+          const { path, fragment } = splitFragment(url);
+          const stripped = pathFromSourcePath(path.startsWith("/") ? path.slice(1) : path, null);
+          const target =
+            stripped.length === 0
+              ? `/${ctx.orgSlug}/${ctx.projectSlug}`
+              : docoPublicPath(ctx.orgSlug, ctx.projectSlug, stripped);
+          return `${target}${fragment}`;
+        }
       : undefined,
   });
 

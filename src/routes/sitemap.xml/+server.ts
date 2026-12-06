@@ -10,7 +10,7 @@ import {
   projects,
 } from "$lib/server/db/schema";
 import { fromLtree } from "$lib/server/db/schema/types";
-import { discussionRef, pathFromSourcePath } from "$lib/doco-urls";
+import { discussionRef, docoPublicPath, pathFromSourcePath } from "$lib/doco-urls";
 import { SITE_URL } from "$lib/site";
 import { baseLocale, locales } from "$paraglide/runtime";
 
@@ -103,7 +103,7 @@ export const GET: RequestHandler = async ({ setHeaders }) => {
   for (const row of docoRows) {
     const path = pathFromSourcePath(row.pathInSource ?? "", row.subpath);
     entries.push({
-      path: `/${row.orgSlug}/${row.projectSlug}/${path}`,
+      path: docoPublicPath(row.orgSlug, row.projectSlug, path),
       lastmod: row.publishedAt.toISOString().slice(0, 10),
     });
   }

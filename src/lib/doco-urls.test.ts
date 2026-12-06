@@ -6,6 +6,11 @@ import {
   stripDocExtension,
   rebuildPathInSource,
   parseVersionRef,
+  isProjectIndexPath,
+  docoPublicPath,
+  canonicalAlternateLinks,
+  canonicalDocoPagePathnames,
+  canonicalDocoDataPathnames,
   publicLatestUrls,
   discussionUrls,
   discussionEditHistoryUrl,
@@ -175,6 +180,101 @@ describe("publicLatestUrls", () => {
       }
     }
   });
+  it("emits both bare /{org}/{project} and /{org}/{project}/index purge targets for project-root index", () => {
+    const urls = publicLatestUrls({
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: "index",
+    });
+
+    expect(urls.length).toBe(locales.length * 4 + 4);
+    for (const loc of locales) {
+      const prefix = loc === baseLocale ? "" : `/${loc}`;
+      expect(urls).toContain(`${SITE_URL}${prefix}/docolin/docolin`);
+      expect(urls).toContain(
+        `${SITE_URL}${prefix}/docolin/docolin/__data.json?x-sveltekit-invalidated=01`,
+      );
+      expect(urls).toContain(`${SITE_URL}${prefix}/docolin/docolin/index`);
+      expect(urls).toContain(
+        `${SITE_URL}${prefix}/docolin/docolin/index/__data.json?x-sveltekit-invalidated=01`,
+      );
+    }
+    expect(urls).toContain(`${SITE_URL}/og/doco/docolin/docolin/index`);
+    expect(urls).toContain(
+      `${SITE_URL}/api/doco-preview?url=${encodeURIComponent("/docolin/docolin/index")}`,
+    );
+    expect(urls).toContain(`${SITE_URL}/raw/docolin/docolin/index`);
+    expect(urls).toContain(`${SITE_URL}/raw/docolin/docolin`);
+
+    // Nested folder index must NOT collapse to the parent path.
+    const nestedUrls = publicLatestUrls({
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: "guides/index",
+    });
+    expect(nestedUrls.length).toBe(locales.length * 2 + 3);
+    expect(nestedUrls).not.toContain(`${SITE_URL}/docolin/docolin/guides`);
+  });
+
+  it("maps project-root index to bare /{org}/{project} in docoPublicPath and canonicalDocoDataPathnames", () => {
+    expect(isProjectIndexPath("index")).toBe(true);
+    expect(isProjectIndexPath("guides/index")).toBe(false);
+    expect(isProjectIndexPath("Index")).toBe(false);
+
+    expect(docoPublicPath("docolin", "docolin", "index")).toBe("/docolin/docolin");
+    expect(docoPublicPath("docolin", "docolin", "guides/index")).toBe(
+      "/docolin/docolin/guides/index",
+    );
+    expect(docoPublicPath("docolin", "docolin", "intro")).toBe("/docolin/docolin/intro");
+
+    expect(
+      canonicalDocoDataPathnames({
+        orgSlug: "docolin",
+        projectSlug: "docolin",
+        pathFromProjectRoot: "index",
+      }),
+    ).toEqual(["/docolin/docolin/__data.json", "/docolin/docolin/index/__data.json"]);
+    expect(
+      canonicalDocoDataPathnames({
+        orgSlug: "docolin",
+        projectSlug: "docolin",
+        pathFromProjectRoot: "guides/index",
+      }),
+    ).toEqual(["/docolin/docolin/guides/index/__data.json"]);
+
+    expect(
+      canonicalDocoPagePathnames({
+        orgSlug: "docolin",
+        projectSlug: "docolin",
+        pathFromProjectRoot: "index",
+      }),
+    ).toEqual(["/docolin/docolin", "/docolin/docolin/index"]);
+    expect(
+      canonicalDocoPagePathnames({
+        orgSlug: "docolin",
+        projectSlug: "docolin",
+        pathFromProjectRoot: "guides/faq#1",
+      }),
+    ).toEqual(["/docolin/docolin/guides/faq%231"]);
+  });
+
+  it("emits canonical-aligned hreflang alternates for bare index and encoded paths", () => {
+    const bareAlts = canonicalAlternateLinks("/docolin/docolin");
+    expect(bareAlts.length).toBe(locales.length);
+    for (const loc of locales) {
+      const prefix = loc === baseLocale ? "" : `/${loc}`;
+      expect(bareAlts).toContainEqual({ loc, href: `${SITE_URL}${prefix}/docolin/docolin` });
+    }
+
+    const encodedAlts = canonicalAlternateLinks("/docolin/docolin/guides/faq%231");
+    for (const loc of locales) {
+      const prefix = loc === baseLocale ? "" : `/${loc}`;
+      expect(encodedAlts).toContainEqual({
+        loc,
+        href: `${SITE_URL}${prefix}/docolin/docolin/guides/faq%231`,
+      });
+    }
+  });
 });
 
 describe("discussionUrls", () => {
@@ -218,6 +318,20 @@ describe("discussionUrls", () => {
     }
     expect(urls).toContain(`${SITE_URL}/raw/docolin/docolin/intro/discussions/7-broken-link`);
   });
+
+  it("also purges /raw/{org}/{project} for project-root index discussions", () => {
+    const urls = discussionUrls({
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: "index",
+    });
+
+    expect(urls.length).toBe(locales.length * 4 + 4 + 2);
+    expect(urls).toContain(`${SITE_URL}/raw/docolin/docolin/index`);
+    expect(urls).toContain(`${SITE_URL}/raw/docolin/docolin`);
+    expect(urls).toContain(`${SITE_URL}/docolin/docolin/index/discussions`);
+    expect(urls).not.toContain(`${SITE_URL}/docolin/docolin/discussions`);
+  });
 });
 
 describe("parseDocoPreviewTarget and canonicalDocoPreviewSearch", () => {
@@ -248,10 +362,19 @@ describe("parseDocoPreviewTarget and canonicalDocoPreviewSearch", () => {
     }
   });
 
+  it("maps 2-segment /{org}/{project} targets to the project-root index", () => {
+    expect(parseDocoPreviewTarget("/docolin/docolin")).toEqual({
+      ok: true,
+      orgSlug: "docolin",
+      projectSlug: "docolin",
+      pathFromProjectRoot: "index",
+    });
+  });
+
   it("rejects missing, malformed, slash-smuggling, and too-short targets", () => {
     expect(parseDocoPreviewTarget(null)).toEqual({ ok: false, status: 400 });
     expect(parseDocoPreviewTarget("docolin/docolin/intro")).toEqual({ ok: false, status: 400 });
-    expect(parseDocoPreviewTarget("/docolin/docolin")).toEqual({ ok: false, status: 404 });
+    expect(parseDocoPreviewTarget("/docolin")).toEqual({ ok: false, status: 404 });
     expect(parseDocoPreviewTarget("/docolin/docolin/bad%ZZ")).toEqual({ ok: false, status: 400 });
     expect(parseDocoPreviewTarget("/docolin/docolin/a%2Fb")).toEqual({ ok: false, status: 400 });
   });

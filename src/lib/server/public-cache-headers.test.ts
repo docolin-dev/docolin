@@ -122,6 +122,9 @@ function makeDocoVersionRow(overrides?: {
   matchingDocoCount?: number;
   commitSha?: string | null;
   deletedAt?: string | null;
+  pathInSource?: string;
+  prevLink?: string | null;
+  nextLink?: string | null;
 }): unknown[] {
   const sha = overrides?.commitSha !== undefined ? overrides.commitSha : "a".repeat(40);
   return [
@@ -134,7 +137,7 @@ function makeDocoVersionRow(overrides?: {
     "https://github.com/docolin-dev/docolin",
     "main",
     "00000000-0000-0000-0000-000000000020",
-    "docs/intro.md",
+    overrides?.pathInSource ?? "docs/intro.md",
     overrides?.deletedAt ?? null,
     overrides?.matchingDocoCount ?? 1,
     "00000000-0000-0000-0000-000000000030",
@@ -156,8 +159,8 @@ function makeDocoVersionRow(overrides?: {
     null,
     "# Hello\n\nBody text.",
     "{}",
-    null,
-    null,
+    overrides?.prevLink ?? null,
+    overrides?.nextLink ?? null,
     null,
     "[]",
     "3",
@@ -187,6 +190,7 @@ describe("public route cache-header error safety", () => {
       try {
         await loadDoco({
           params: { org: "docolin", project: "docolin", path: "intro" },
+          url: new URL("https://docolin.com/docolin/docolin/intro"),
           request: new Request(
             "https://docolin.com/docolin/docolin/intro/__data.json?x-sveltekit-invalidated=01",
           ),
@@ -230,10 +234,15 @@ describe("public route cache-header error safety", () => {
         );
       };
       let cacheControl: string | undefined;
+      const reqUrl = new URL(url);
+      const pagePathname = reqUrl.pathname.endsWith("/__data.json")
+        ? reqUrl.pathname.slice(0, -"/__data.json".length) || "/"
+        : reqUrl.pathname;
       const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
       await runWithDb(handle.db, async () => {
         await loadDoco({
           params: { org: "docolin", project: "docolin", path },
+          url: new URL(pagePathname, reqUrl.origin),
           request: new Request(url),
           isDataRequest: true,
           setHeaders: (headers: Record<string, string>) => {
@@ -1302,5 +1311,549 @@ describe("discussion route cache-control gating", () => {
       editReply({ replyId: uppercaseId, bodyText: "new", userId: "user-1" }),
     );
     expect(res).toEqual({ ok: true, id: canonicalId });
+  });
+});
+
+describe("project-root index bare URL resolution and cache gating", () => {
+  const versionListFields: PgField[] = [
+    { name: "version_number", dataTypeID: PG_INT4 },
+    { name: "commit_sha", dataTypeID: PG_TEXT },
+    { name: "version_tag", dataTypeID: PG_TEXT },
+    { name: "published_at", dataTypeID: PG_TIMESTAMPTZ },
+    { name: "verification_stamp_count", dataTypeID: PG_INT4 },
+    { name: "verification_score", dataTypeID: PG_FLOAT8 },
+  ];
+
+  it("loads project-root index at bare /{org}/{project} and caches both bare and /index canonical data URLs", async () => {
+    async function invokeIndexDoco(
+      path: string,
+      requestUrl: string,
+    ): Promise<{
+      cacheControl?: string;
+      queriedParams: unknown[][];
+      pathFromProjectRoot?: string;
+    }> {
+      let callCount = 0;
+      const queriedParams: unknown[][] = [];
+      neonConfig.fetchFunction = (_input: unknown, init?: RequestInit) => {
+        callCount += 1;
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+          params?: unknown[];
+        };
+        if (callCount === 1) {
+          queriedParams.push(body.params ?? []);
+          return Promise.resolve(
+            neonJson([makeDocoVersionRow({ pathInSource: "docs/index.md" })], DOCO_VERSION_FIELDS),
+          );
+        }
+        return Promise.resolve(
+          neonJson(
+            [[1, "a".repeat(40), "v1.0", "2026-05-01T00:00:00.000Z", 3, 0.92]],
+            versionListFields,
+          ),
+        );
+      };
+
+      let cacheControl: string | undefined;
+      let pathFromProjectRoot: string | undefined;
+      const pageUrl = new URL(requestUrl);
+      pageUrl.pathname = pageUrl.pathname.replace(/\/__data\.json$/, "");
+      pageUrl.search = "";
+
+      const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+      await runWithDb(handle.db, async () => {
+        const data = await loadDoco({
+          params: { org: "docolin", project: "docolin", path },
+          url: pageUrl,
+          request: new Request(requestUrl),
+          isDataRequest: true,
+          setHeaders: (headers: Record<string, string>) => {
+            cacheControl = headers["cache-control"];
+          },
+        } as never);
+        pathFromProjectRoot = (data as { doco?: { pathFromProjectRoot?: string } }).doco
+          ?.pathFromProjectRoot;
+      });
+      await handle.close();
+      return { cacheControl, queriedParams, pathFromProjectRoot };
+    }
+
+    const bare = await invokeIndexDoco(
+      "",
+      "https://docolin.com/docolin/docolin/__data.json?x-sveltekit-invalidated=01",
+    );
+    expect(bare.pathFromProjectRoot).toBe("index");
+    expect(bare.queriedParams[0]).toContain("index.md");
+    expect(bare.queriedParams[0]).toContain("index.mdx");
+    expect(bare.cacheControl).toBe(
+      "public, max-age=0, s-maxage=86400, stale-while-revalidate=604800",
+    );
+
+    const explicitIndex = await invokeIndexDoco(
+      "index",
+      "https://docolin.com/docolin/docolin/index/__data.json?x-sveltekit-invalidated=01",
+    );
+    expect(explicitIndex.pathFromProjectRoot).toBe("index");
+    expect(explicitIndex.cacheControl).toBe(
+      "public, max-age=0, s-maxage=86400, stale-while-revalidate=604800",
+    );
+
+    const trailingSlash = await invokeIndexDoco(
+      "",
+      "https://docolin.com/docolin/docolin/__data.json?x-sveltekit-trailing-slash=1&x-sveltekit-invalidated=01",
+    );
+    expect(trailingSlash.cacheControl).toBe("private, no-store");
+
+    const extraQuery = await invokeIndexDoco(
+      "",
+      "https://docolin.com/docolin/docolin/__data.json?x-sveltekit-invalidated=01&utm=1",
+    );
+    expect(extraQuery.cacheControl).toBe("private, no-store");
+
+    const encodedAlias = await invokeIndexDoco(
+      "index",
+      "https://docolin.com/docolin/docolin/%69ndex/__data.json?x-sveltekit-invalidated=01",
+    );
+    expect(encodedAlias.cacheControl).toBe("private, no-store");
+  });
+
+  it("serves raw project-root index at /raw/{org}/{project} with canonical frontmatter URLs and cache gating", async () => {
+    async function invokeRawIndex(
+      path: string,
+      pathname: string,
+      search = "",
+    ): Promise<{ status: number; cacheControl?: string; body: string }> {
+      let callCount = 0;
+      neonConfig.fetchFunction = () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve(
+            neonJson([makeDocoVersionRow({ pathInSource: "docs/index.md" })], DOCO_VERSION_FIELDS),
+          );
+        }
+        return Promise.resolve(neonJson([], []));
+      };
+      let cacheControl: string | undefined;
+      const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+      try {
+        let status = 200;
+        let body = "";
+        await runWithDb(handle.db, async () => {
+          const res = await getRawDoco({
+            params: { org: "docolin", project: "docolin", path },
+            url: new URL(`https://docolin.com${pathname}${search}`),
+            setHeaders: (headers: Record<string, string>) => {
+              cacheControl = headers["cache-control"];
+            },
+          } as never);
+          status = res.status;
+          body = await res.text();
+        });
+        return { status, cacheControl, body };
+      } finally {
+        await handle.close();
+      }
+    }
+
+    const bare = await invokeRawIndex("", "/raw/docolin/docolin");
+    expect(bare.status).toBe(200);
+    expect(bare.cacheControl).toContain("public,");
+    expect(bare.cacheControl).not.toContain("immutable");
+    expect(bare.body).toContain("url: https://docolin.com/docolin/docolin\n");
+    expect(bare.body).toContain("url: https://docolin.com/docolin/docolin/index/discussions\n");
+
+    const explicit = await invokeRawIndex("index", "/raw/docolin/docolin/index");
+    expect(explicit.status).toBe(200);
+    expect(explicit.cacheControl).toContain("public,");
+
+    const withQuery = await invokeRawIndex("", "/raw/docolin/docolin", "?utm=1");
+    expect(withQuery.status).toBe(200);
+    expect(withQuery.cacheControl).toBe("private, no-store");
+
+    const localized = await invokeRawIndex("", "/de/raw/docolin/docolin");
+    expect(localized.status).toBe(200);
+    expect(localized.cacheControl).toBe("private, no-store");
+  });
+
+  it("resolves /api/doco-preview for bare /{org}/{project} with private, no-store while publicly caching /index", async () => {
+    async function invokeIndexPreview(
+      requestUrl: string,
+    ): Promise<{ status: number; cacheControl?: string }> {
+      let callCount = 0;
+      neonConfig.fetchFunction = (_input: unknown, init?: RequestInit) => {
+        callCount += 1;
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+          params?: unknown[];
+        };
+        if (callCount === 1) return Promise.resolve(neonJson([PROJECT_ROW], PROJECT_FIELDS));
+        if (callCount === 2) {
+          const matched = (body.params ?? []).includes("docs/index.md");
+          return Promise.resolve(
+            neonJson(
+              matched
+                ? [
+                    [
+                      "00000000-0000-0000-0000-000000000020",
+                      "docs/index.md",
+                      null,
+                      "00000000-0000-0000-0000-000000000030",
+                    ],
+                  ]
+                : [],
+              DOCO_IDENTITY_FIELDS,
+            ),
+          );
+        }
+        return Promise.resolve(
+          neonJson(
+            [["Home", "Project index", "tools.docolin"]],
+            [
+              { name: "title", dataTypeID: PG_TEXT },
+              { name: "description", dataTypeID: PG_TEXT },
+              { name: "kind", dataTypeID: PG_TEXT },
+            ],
+          ),
+        );
+      };
+
+      let cacheControl: string | undefined;
+      const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+      try {
+        let status = 200;
+        await runWithDb(handle.db, async () => {
+          const res = await getDocoPreview({
+            url: new URL(requestUrl),
+            setHeaders: (headers: Record<string, string>) => {
+              cacheControl = headers["cache-control"];
+            },
+          } as never);
+          status = res.status;
+        });
+        return { status, cacheControl };
+      } finally {
+        await handle.close();
+      }
+    }
+
+    const canonical = await invokeIndexPreview(
+      "https://docolin.com/api/doco-preview?url=%2Fdocolin%2Fdocolin%2Findex",
+    );
+    expect(canonical.status).toBe(200);
+    expect(canonical.cacheControl).toContain("public,");
+
+    const bare = await invokeIndexPreview(
+      "https://docolin.com/api/doco-preview?url=%2Fdocolin%2Fdocolin",
+    );
+    expect(bare.status).toBe(200);
+    expect(bare.cacheControl).toBe("private, no-store");
+  });
+
+  it("renders /og/doco/{org}/{project} with private, no-store while publicly caching /og/doco/{org}/{project}/index", async () => {
+    async function invokeOgIndex(
+      path: string,
+      pathname: string,
+    ): Promise<{ status: number; cacheControl: string | null }> {
+      let callCount = 0;
+      neonConfig.fetchFunction = (_input: unknown, init?: RequestInit) => {
+        callCount += 1;
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+          params?: unknown[];
+        };
+        if (callCount === 1) return Promise.resolve(neonJson([PROJECT_ROW], PROJECT_FIELDS));
+        if (callCount === 2) {
+          const matched = (body.params ?? []).includes("docs/index.md");
+          return Promise.resolve(
+            neonJson(
+              matched
+                ? [
+                    [
+                      "00000000-0000-0000-0000-000000000020",
+                      "docs/index.md",
+                      null,
+                      "00000000-0000-0000-0000-000000000030",
+                    ],
+                  ]
+                : [],
+              DOCO_IDENTITY_FIELDS,
+            ),
+          );
+        }
+        return Promise.resolve(
+          neonJson(
+            [["Home", "tools.docolin", "guide", "{}", "0.92", "[]"]],
+            [
+              { name: "title", dataTypeID: PG_TEXT },
+              { name: "kind", dataTypeID: PG_TEXT },
+              { name: "type", dataTypeID: PG_TEXT },
+              { name: "applies_to", dataTypeID: PG_TEXT_ARRAY },
+              { name: "verification_score", dataTypeID: PG_FLOAT8 },
+              { name: "authors", dataTypeID: PG_JSONB },
+            ],
+          ),
+        );
+      };
+
+      const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+      try {
+        const res = await runWithDb(handle.db, () =>
+          getOgDoco({
+            params: { org: "docolin", project: "docolin", path },
+            url: new URL(`https://docolin.com${pathname}`),
+          } as never),
+        );
+        return { status: res.status, cacheControl: res.headers.get("cache-control") };
+      } finally {
+        await handle.close();
+      }
+    }
+
+    expect(await invokeOgIndex("index", "/og/doco/docolin/docolin/index")).toEqual({
+      status: 200,
+      cacheControl: "public, max-age=3600, s-maxage=2592000",
+    });
+    expect(await invokeOgIndex("", "/og/doco/docolin/docolin")).toEqual({
+      status: 200,
+      cacheControl: "private, no-store",
+    });
+  });
+
+  it("resolves prev/next nav links targeting bare /{org}/{project} to an index.mdx doco", async () => {
+    let callCount = 0;
+    neonConfig.fetchFunction = (_input: unknown, init?: RequestInit) => {
+      callCount += 1;
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+        query?: string;
+        params?: unknown[];
+      };
+      if (callCount === 1) {
+        return Promise.resolve(
+          neonJson(
+            [makeDocoVersionRow({ pathInSource: "docs/guide.mdx", prevLink: "/docolin/docolin" })],
+            DOCO_VERSION_FIELDS,
+          ),
+        );
+      }
+      if (body.query?.includes("path_in_source")) {
+        const matched = (body.params ?? []).includes("docs/index.mdx");
+        return Promise.resolve(
+          neonJson(matched ? [["Home", "tools.docolin", "docs/index.mdx"]] : [], [
+            { name: "title", dataTypeID: PG_TEXT },
+            { name: "kind", dataTypeID: PG_TEXT },
+            { name: "path_in_source", dataTypeID: PG_TEXT },
+          ]),
+        );
+      }
+      return Promise.resolve(
+        neonJson(
+          [[1, "a".repeat(40), "v1.0", "2026-05-01T00:00:00.000Z", 3, 0.92]],
+          versionListFields,
+        ),
+      );
+    };
+
+    let prevNav: unknown;
+    const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+    await runWithDb(handle.db, async () => {
+      const data = await loadDoco({
+        params: { org: "docolin", project: "docolin", path: "guide" },
+        url: new URL("https://docolin.com/docolin/docolin/guide"),
+        request: new Request("https://docolin.com/docolin/docolin/guide"),
+        isDataRequest: false,
+        setHeaders: (headers: Record<string, string>) => {
+          void headers;
+        },
+      } as never);
+      prevNav = (data as { doco?: { prevNav?: unknown } }).doco?.prevNav;
+    });
+    await handle.close();
+
+    expect(prevNav).toEqual({
+      kind: "resolved",
+      title: "Home",
+      kindPath: "tools/docolin",
+      href: "/docolin/docolin",
+    });
+  });
+
+  it("preserves fragments on resolved prev/next nav cards targeting bare or explicit index.mdx", async () => {
+    let callCount = 0;
+    neonConfig.fetchFunction = (_input: unknown, init?: RequestInit) => {
+      callCount += 1;
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+        query?: string;
+        params?: unknown[];
+      };
+      if (callCount === 1) {
+        return Promise.resolve(
+          neonJson(
+            [
+              makeDocoVersionRow({
+                pathInSource: "docs/guide.mdx",
+                prevLink: "/docolin/docolin/index#install",
+                nextLink: "/docolin/docolin#setup",
+              }),
+            ],
+            DOCO_VERSION_FIELDS,
+          ),
+        );
+      }
+      if (body.query?.includes("path_in_source")) {
+        const matched = (body.params ?? []).includes("docs/index.mdx");
+        return Promise.resolve(
+          neonJson(matched ? [["Home", "tools.docolin", "docs/index.mdx"]] : [], [
+            { name: "title", dataTypeID: PG_TEXT },
+            { name: "kind", dataTypeID: PG_TEXT },
+            { name: "path_in_source", dataTypeID: PG_TEXT },
+          ]),
+        );
+      }
+      return Promise.resolve(
+        neonJson(
+          [[1, "a".repeat(40), "v1.0", "2026-05-01T00:00:00.000Z", 3, 0.92]],
+          versionListFields,
+        ),
+      );
+    };
+
+    let prevNav: unknown;
+    let nextNav: unknown;
+    const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+    await runWithDb(handle.db, async () => {
+      const data = await loadDoco({
+        params: { org: "docolin", project: "docolin", path: "guide" },
+        url: new URL("https://docolin.com/docolin/docolin/guide"),
+        request: new Request("https://docolin.com/docolin/docolin/guide"),
+        isDataRequest: false,
+        setHeaders: (headers: Record<string, string>) => {
+          void headers;
+        },
+      } as never);
+      const doco = (data as { doco?: { prevNav?: unknown; nextNav?: unknown } }).doco;
+      prevNav = doco?.prevNav;
+      nextNav = doco?.nextNav;
+    });
+    await handle.close();
+
+    expect(prevNav).toEqual({
+      kind: "resolved",
+      title: "Home",
+      kindPath: "tools/docolin",
+      href: "/docolin/docolin#install",
+    });
+    expect(nextNav).toEqual({
+      kind: "resolved",
+      title: "Home",
+      kindPath: "tools/docolin",
+      href: "/docolin/docolin#setup",
+    });
+  });
+
+  it("gates latest HTML query strings and explicit /en/ localized data requests to private, no-store", async () => {
+    async function invokeWithIncomingUrl(args: {
+      path: string;
+      incomingUrl: string;
+      delocalizedRequestUrl: string;
+      isDataRequest: boolean;
+    }): Promise<string | undefined> {
+      let callCount = 0;
+      neonConfig.fetchFunction = () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve(
+            neonJson([makeDocoVersionRow({ pathInSource: "docs/index.md" })], DOCO_VERSION_FIELDS),
+          );
+        }
+        return Promise.resolve(
+          neonJson(
+            [[1, "a".repeat(40), "v1.0", "2026-05-01T00:00:00.000Z", 3, 0.92]],
+            versionListFields,
+          ),
+        );
+      };
+
+      let cacheControl: string | undefined;
+      const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+      await runWithDb(handle.db, async () => {
+        await loadDoco({
+          params: { org: "docolin", project: "docolin", path: args.path },
+          url: new URL(args.incomingUrl),
+          request: new Request(args.delocalizedRequestUrl),
+          isDataRequest: args.isDataRequest,
+          setHeaders: (headers: Record<string, string>) => {
+            cacheControl = headers["cache-control"];
+          },
+        } as never);
+      });
+      await handle.close();
+      return cacheControl;
+    }
+
+    // Canonical base-locale and non-base-locale HTML and data requests remain publicly cached.
+    expect(
+      await invokeWithIncomingUrl({
+        path: "",
+        incomingUrl: "https://docolin.com/docolin/docolin",
+        delocalizedRequestUrl: "https://docolin.com/docolin/docolin",
+        isDataRequest: false,
+      }),
+    ).toBe("public, max-age=0, s-maxage=86400, stale-while-revalidate=604800");
+
+    expect(
+      await invokeWithIncomingUrl({
+        path: "",
+        incomingUrl: "https://docolin.com/de/docolin/docolin",
+        delocalizedRequestUrl: "https://docolin.com/docolin/docolin",
+        isDataRequest: false,
+      }),
+    ).toBe("public, max-age=0, s-maxage=86400, stale-while-revalidate=604800");
+
+    expect(
+      await invokeWithIncomingUrl({
+        path: "",
+        incomingUrl: "https://docolin.com/de/docolin/docolin",
+        delocalizedRequestUrl:
+          "https://docolin.com/docolin/docolin/__data.json?x-sveltekit-invalidated=01",
+        isDataRequest: true,
+      }),
+    ).toBe("public, max-age=0, s-maxage=86400, stale-while-revalidate=604800");
+
+    // Non-canonical HTML query strings, bare ?, and explicit /en/ locale prefix stay private.
+    expect(
+      await invokeWithIncomingUrl({
+        path: "",
+        incomingUrl: "https://docolin.com/docolin/docolin?utm_source=example",
+        delocalizedRequestUrl: "https://docolin.com/docolin/docolin?utm_source=example",
+        isDataRequest: false,
+      }),
+    ).toBe("private, no-store");
+
+    expect(
+      await invokeWithIncomingUrl({
+        path: "",
+        incomingUrl: "https://docolin.com/docolin/docolin?",
+        delocalizedRequestUrl: "https://docolin.com/docolin/docolin?",
+        isDataRequest: false,
+      }),
+    ).toBe("private, no-store");
+
+    expect(
+      await invokeWithIncomingUrl({
+        path: "",
+        incomingUrl: "https://docolin.com/en/docolin/docolin",
+        delocalizedRequestUrl: "https://docolin.com/docolin/docolin",
+        isDataRequest: false,
+      }),
+    ).toBe("private, no-store");
+
+    // Paraglide strips /en from request.url, so incoming url.pathname must reject /en/... data requests.
+    expect(
+      await invokeWithIncomingUrl({
+        path: "",
+        incomingUrl: "https://docolin.com/en/docolin/docolin",
+        delocalizedRequestUrl:
+          "https://docolin.com/docolin/docolin/__data.json?x-sveltekit-invalidated=01",
+        isDataRequest: true,
+      }),
+    ).toBe("private, no-store");
   });
 });

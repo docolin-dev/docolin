@@ -1,6 +1,6 @@
 import { docos, gitSources, latestVersions, orgs, projects } from "$lib/server/db/schema";
 import { fromLtree } from "$lib/server/db/schema/types";
-import { pathFromSourcePath } from "$lib/doco-urls";
+import { docoPublicPath, pathFromSourcePath } from "$lib/doco-urls";
 
 // Shared shape for "a doco in a list" (profiles, browse). The join is short
 // enough to stay inline at each query (latest_versions -> docos -> projects ->
@@ -59,7 +59,7 @@ export function toListedDoco(row: ListedDocoRow): ListedDoco {
     docoId: row.docoId,
     title: row.title,
     description: row.description,
-    href: `/${row.orgSlug}/${row.projectSlug}/${path}`,
+    href: docoPublicPath(row.orgSlug, row.projectSlug, path),
     kind: fromLtree(row.kind),
     pangoScore: row.pangoScore,
     stampCount: row.stampCount,

@@ -178,6 +178,18 @@ describe("classifyPrefetchHref", () => {
       dataUrl: `${ORIGIN}/docolin/__data.json?x-sveltekit-invalidated=01`,
       routeFamily: "profile",
     });
+    expect(classifyPrefetchHref("/docolin/docolin", current, deLocalizeUrl)).toEqual({
+      kind: "data",
+      pathname: "/docolin/docolin",
+      dataUrl: `${ORIGIN}/docolin/docolin/__data.json?x-sveltekit-invalidated=01`,
+      routeFamily: "doco",
+    });
+    expect(classifyPrefetchHref("/de/docolin/docolin", current, deLocalizeUrl)).toEqual({
+      kind: "data",
+      pathname: "/de/docolin/docolin",
+      dataUrl: `${ORIGIN}/de/docolin/docolin/__data.json?x-sveltekit-invalidated=01`,
+      routeFamily: "doco",
+    });
     expect(classifyPrefetchHref("/docolin/docolin/tutorial/next", current, deLocalizeUrl)).toEqual({
       kind: "data",
       pathname: "/docolin/docolin/tutorial/next",
@@ -188,6 +200,18 @@ describe("classifyPrefetchHref", () => {
       kind: "code",
       pathname: "/for-projects",
       routeFamily: "static:/for-projects",
+    });
+    expect(classifyPrefetchHref("/for-projects/manual", current, deLocalizeUrl)).toEqual({
+      kind: "data",
+      pathname: "/for-projects/manual",
+      dataUrl: `${ORIGIN}/for-projects/manual/__data.json?x-sveltekit-invalidated=01`,
+      routeFamily: "doco",
+    });
+    expect(classifyPrefetchHref("/for-projects/manual/index", current, deLocalizeUrl)).toEqual({
+      kind: "data",
+      pathname: "/for-projects/manual/index",
+      dataUrl: `${ORIGIN}/for-projects/manual/index/__data.json?x-sveltekit-invalidated=01`,
+      routeFamily: "doco",
     });
   });
 
@@ -206,8 +230,10 @@ describe("classifyPrefetchHref", () => {
       "/docolin/docolin/tutorial/overview@abcdef1",
       "/docolin/docolin/tutorial/overview%40abcdef1",
       "/docolin/docolin/tutorial/next/",
+      "/docolin/docolin/",
+      "/docolin/docolin@1",
+      "/docolin/docolin/discussions",
       "/de/browse/",
-      "/docolin/docolin",
       "/dashboard",
       "/dashboard/docolin",
       "/api/search",

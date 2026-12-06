@@ -1,5 +1,6 @@
 import { preloadCode } from "$app/navigation";
 import { deLocalizeUrl } from "$paraglide/runtime";
+import { NON_ORG_APP_SEGMENTS } from "$lib/doco-urls";
 import { TAXONOMY_ROOTS } from "$lib/reserved-handles";
 import { match as matchOrg } from "../../params/org";
 
@@ -45,25 +46,6 @@ const FALLBACK_IDLE_DELAY_MS = 250;
 // Static client-only routes with no `+page.server.ts`: preloading their JS
 // chunk makes clicks instant without issuing a `__data.json` request.
 const STATIC_CODE_ONLY_PATHS = new Set(["/for-projects", "/about", "/compare", "/sponsor"]);
-
-// Top-level app segments that are never org slugs and never public edge-cached
-// `__data.json` targets (auth, dashboard, previews, search, legal, OG cards).
-const NON_PUBLIC_ROOT_SEGMENTS = new Set([
-  "dashboard",
-  "onboarding",
-  "preview",
-  "search",
-  "verify",
-  "privacy",
-  "terms",
-  "og",
-  "for-projects",
-  "about",
-  "compare",
-  "sponsor",
-  "browse",
-  "mcp",
-]);
 
 const PRIVATE_SHELL_ROOTS = ["/dashboard", "/preview", "/onboarding"] as const;
 const SAFE_READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -392,7 +374,7 @@ export function classifyPrefetchHref(
     };
   }
 
-  if (NON_PUBLIC_ROOT_SEGMENTS.has(first) || !matchOrg(first)) {
+  if (NON_ORG_APP_SEGMENTS.has(first) || !matchOrg(first)) {
     return null;
   }
 
@@ -406,11 +388,19 @@ export function classifyPrefetchHref(
     };
   }
 
-  // Doco viewer: `/[org=org]/[project]/[...path]` (3+ segments).
-  // Skip 2-segment `/[org]/[project]` (only resolves for the dev-only playground,
-  // not production docos), discussion subroutes (private data), and pinned
-  // `@version` refs (lower click probability, shorter TTL).
-  if (segments.length < 3) return null;
+  // Doco viewer: `/[org=org]/[project]` (project-root index) and
+  // `/[org=org]/[project]/[...path]` (3+ segments). Skip discussion subroutes
+  // (private data) and pinned `@version` refs (lower click probability,
+  // shorter TTL).
+  if (segments.length === 2) {
+    if (segments[1].includes("@")) return null;
+    return {
+      kind: "data",
+      pathname: target.pathname,
+      dataUrl: svelteKitDataUrl(target),
+      routeFamily: "doco",
+    };
+  }
   const docoSegments = segments.slice(2);
   if (docoSegments.includes("discussions")) return null;
   if (docoSegments.some((seg) => seg.includes("@"))) return null;

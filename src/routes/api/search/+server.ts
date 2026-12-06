@@ -12,7 +12,7 @@ import {
 import { LIMITS } from "$lib/limits";
 import { embedText } from "$lib/search/embed";
 import { toIsoString } from "$lib/search/serialize";
-import { pathFromSourcePath } from "$lib/doco-urls";
+import { docoPublicPath, pathFromSourcePath } from "$lib/doco-urls";
 import { versionSuffix } from "$lib/server/doco-content";
 import { fromLtree, toLtree } from "$lib/server/db/schema/types";
 
@@ -79,16 +79,17 @@ function buildDto(
   const served = context?.served;
   const servedIsLatest = served?.isLatest ?? true;
   const pathFromRoot = pathFromSourcePath(candidate.pathInSource ?? "", candidate.subpath);
-  const baseHref = `/${candidate.orgSlug}/${candidate.projectSlug}/${pathFromRoot}`;
+  const explicitBase = `/${candidate.orgSlug}/${candidate.projectSlug}/${pathFromRoot}`;
+  const canonicalLatest = docoPublicPath(candidate.orgSlug, candidate.projectSlug, pathFromRoot);
   const href =
     served !== undefined && !served.isLatest
-      ? `${baseHref}@${versionSuffix({ commitSha: served.commitSha, versionNumber: served.versionNumber })}`
-      : baseHref;
+      ? `${explicitBase}@${versionSuffix({ commitSha: served.commitSha, versionNumber: served.versionNumber })}`
+      : canonicalLatest;
 
   const alternates: AlternateDto[] = (context?.alternates ?? []).map((alt) => {
     const suffix = versionSuffix({ commitSha: alt.commitSha, versionNumber: alt.versionNumber });
     return {
-      href: `${baseHref}@${suffix}`,
+      href: `${explicitBase}@${suffix}`,
       label: alt.versionTag ?? suffix,
       pangoScore: alt.verificationScore,
       publishedAt: toIsoString(alt.publishedAt),

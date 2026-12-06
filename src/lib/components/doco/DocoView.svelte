@@ -33,6 +33,7 @@
   import { recordSetup } from "$lib/client/setup-profile";
   import { session } from "$lib/client/session.svelte";
   import { toast } from "svelte-sonner";
+  import { isProjectIndexPath } from "$lib/doco-urls";
   import type { ModerationTargetType } from "$lib/moderation-reasons";
   import type { DocoViewData } from "$lib/doco/viewer-data";
 
@@ -214,10 +215,21 @@
 
   // Sitemap "you are here" marker. Compared against the unlocalized form of
   // node.url; sitemap entries come from source authoring, not a localized
-  // form, so a plain string match is the right comparison here.
+  // form, so a plain string match is the right comparison here. For the
+  // project-root `index` doco, match both `/{org}/{project}` and
+  // `/{org}/{project}/index` so older synced sitemaps and explicit links both
+  // highlight as active.
   const currentPageUrl = $derived(
     `/${data.org.slug}/${data.project.slug}/${doco.pathFromProjectRoot}`,
   );
+  const currentProjectRootUrl = $derived(
+    isProjectIndexPath(doco.pathFromProjectRoot) ? `/${data.org.slug}/${data.project.slug}` : null,
+  );
+  function isCurrentPageUrl(url: string): boolean {
+    return (
+      url === currentPageUrl || (currentProjectRootUrl !== null && url === currentProjectRootUrl)
+    );
+  }
 
   const dateFormatter = $derived(new Intl.DateTimeFormat(getLocale(), { dateStyle: "medium" }));
   const relativeFormatter = $derived(
@@ -1374,7 +1386,7 @@
   dense: boolean,
   onNavigate: (() => void) | undefined,
 )}
-  {@const isActive = node.url !== undefined && node.url === currentPageUrl}
+  {@const isActive = node.url !== undefined && isCurrentPageUrl(node.url)}
   <li>
     {#if node.url}
       <a

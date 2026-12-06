@@ -21,7 +21,9 @@ import {
 } from "$lib/server/discussions";
 import { buildDiscussionMarkdown } from "$lib/server/discussion-markdown";
 import {
+  PROJECT_INDEX_PATH,
   discussionRef,
+  docoPublicPath,
   encodeDocoUrlPath,
   isAllDigits,
   parseDiscussionNumber,
@@ -108,7 +110,8 @@ export async function getDocoContent(
   projectSlug: string,
   pathWithRef: string,
 ): Promise<DocoContent | null> {
-  const { pathPart, versionRef } = parseVersionRef(pathWithRef);
+  const effectivePath = pathWithRef === "" ? PROJECT_INDEX_PATH : pathWithRef;
+  const { pathPart, versionRef } = parseVersionRef(effectivePath);
 
   // Share the viewer's version-aware CTE so historical refs owned only by a
   // soft-deleted `.md`/`.mdx` sibling resolve identically for raw markdown and
@@ -225,8 +228,10 @@ export function versionSuffix(content: Pick<DocoContent, "commitSha" | "versionN
 
 /** Canonical doco URL path (with @-suffix only when a specific version was asked). */
 export function docoUrlPath(content: DocoContent): string {
-  const base = `/${content.orgSlug}/${content.projectSlug}/${content.pathFromProjectRoot}`;
-  return content.isLatestRequest ? base : `${base}@${versionSuffix(content)}`;
+  if (content.isLatestRequest) {
+    return docoPublicPath(content.orgSlug, content.projectSlug, content.pathFromProjectRoot);
+  }
+  return `/${content.orgSlug}/${content.projectSlug}/${content.pathFromProjectRoot}@${versionSuffix(content)}`;
 }
 
 // Authored-frontmatter author entry, reconstructed from the resolved author:
@@ -278,7 +283,12 @@ function buildFrontmatter(content: DocoContent, baseUrl: string): Record<string,
   source.url = content.sourceFileUrl;
   generated.source = source;
 
-  const base = `/${content.orgSlug}/${content.projectSlug}/${content.pathFromProjectRoot}`;
+  const explicitBase = `/${content.orgSlug}/${content.projectSlug}/${content.pathFromProjectRoot}`;
+  const canonicalLatest = docoPublicPath(
+    content.orgSlug,
+    content.projectSlug,
+    content.pathFromProjectRoot,
+  );
   generated.url = `${baseUrl}${docoUrlPath(content)}`;
   const verification: Record<string, unknown> = {
     pango: content.pangoScore,
@@ -303,13 +313,13 @@ function buildFrontmatter(content: DocoContent, baseUrl: string): Record<string,
     // doco history links pinned with @ref so they stay on this doco.
     url:
       ver.isLatest && content.isCanonicalLatestIdentity
-        ? `${baseUrl}${base}`
-        : `${baseUrl}${base}@${versionSuffix({ commitSha: ver.commitSha, versionNumber: ver.number })}`,
+        ? `${baseUrl}${canonicalLatest}`
+        : `${baseUrl}${explicitBase}@${versionSuffix({ commitSha: ver.commitSha, versionNumber: ver.number })}`,
   }));
   generated.discussions = {
     total: content.discussions.total,
     answered: content.discussions.answered,
-    url: `${baseUrl}${base}/discussions`,
+    url: `${baseUrl}${explicitBase}/discussions`,
   };
 
   // Replay the author's original frontmatter as authored (parsed fields, not byte-
