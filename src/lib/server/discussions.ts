@@ -547,15 +547,21 @@ export async function editDiscussion(args: {
   });
 }
 
-// Edit a reply. Author only, same as editing the original post.
+export type EditReplyResult =
+  | { ok: true; id: string }
+  | { ok: false; reason: "not_found" | "forbidden" };
+
+// Edit a reply. Author only, same as editing the original post. Returns the
+// canonical DB UUID so cache purges match the lowercase UUID cached by GET.
 export async function editReply(args: {
   replyId: string;
   bodyText: string;
   userId: string;
-}): Promise<MutationResult> {
+}): Promise<EditReplyResult> {
   return db.transaction(async (tx) => {
     const rows = await tx
       .select({
+        id: discussionReplies.id,
         createdByUserId: discussionReplies.createdByUserId,
         bodyText: discussionReplies.bodyText,
         bodyFormat: discussionReplies.bodyFormat,
@@ -569,7 +575,7 @@ export async function editReply(args: {
       return { ok: false, reason: "forbidden" } as const;
     }
     await tx.insert(discussionReplyEdits).values({
-      discussionReplyId: args.replyId,
+      discussionReplyId: cur.id,
       priorBodyText: cur.bodyText,
       priorBodyFormat: cur.bodyFormat,
       editedByUserId: args.userId,
@@ -577,8 +583,8 @@ export async function editReply(args: {
     await tx
       .update(discussionReplies)
       .set({ bodyText: args.bodyText, updatedAt: new Date() })
-      .where(eq(discussionReplies.id, args.replyId));
-    return { ok: true } as const;
+      .where(eq(discussionReplies.id, cur.id));
+    return { ok: true, id: cur.id } as const;
   });
 }
 

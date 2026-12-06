@@ -1,5 +1,13 @@
 import { error } from "@sveltejs/kit";
 import type { PageServerLoad } from "./$types";
+import {
+  encodeDocoUrlPath,
+  isCanonicalDiscussionListSearch,
+  isCanonicalLocalizedPathname,
+  pathFromSourcePath,
+  rawUrlSearch,
+  rebuildPathInSource,
+} from "$lib/doco-urls";
 import { getDocoHeader, resolveProjectDoco } from "$lib/server/doco-resolve";
 import { listThreads, type ThreadFilter } from "$lib/server/discussions";
 
@@ -25,7 +33,18 @@ export const load: PageServerLoad = async ({ params, url, setHeaders, isDataRequ
   if (resolved === null) error(404);
   const { proj, doco: docoIdRow } = resolved;
 
-  setHeaders({ "cache-control": isDataRequest ? CACHE_DATA_REQUEST : CACHE_LATEST });
+  const canonicalPath = pathFromSourcePath(
+    docoIdRow.pathInSource ?? rebuildPathInSource(params.path, proj.subpath),
+    proj.subpath,
+  );
+  const canonicalBasePath = `/${proj.orgSlug}/${proj.projectSlug}/${encodeDocoUrlPath(canonicalPath)}/discussions`;
+  const cacheControl =
+    !isDataRequest &&
+    isCanonicalLocalizedPathname(url.pathname, canonicalBasePath) &&
+    isCanonicalDiscussionListSearch(rawUrlSearch(url))
+      ? CACHE_LATEST
+      : CACHE_DATA_REQUEST;
+  setHeaders({ "cache-control": cacheControl });
 
   const filter = parseFilter(url.searchParams.get("status"));
 

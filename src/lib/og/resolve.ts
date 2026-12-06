@@ -3,7 +3,7 @@ import { db } from "$lib/server/db";
 import { kinds, versions } from "$lib/server/db/schema";
 import { fromLtree, toLtree } from "$lib/server/db/schema/types";
 import { resolveProjectBySlug, resolveDocoIdentity } from "$lib/server/doco-resolve";
-import { rebuildPathInSource } from "$lib/doco-urls";
+import { encodePathSegments, pathFromSourcePath, rebuildPathInSource } from "$lib/doco-urls";
 import { resolveAuthors, type ResolvedAuthor } from "$lib/server/authors";
 import { getProfile } from "$lib/server/profile";
 import type { CardSpec } from "./types";
@@ -34,13 +34,19 @@ function byline(authors: ResolvedAuthor[]): string | undefined {
   return `by ${first.name}`;
 }
 
-/** A doco card, keyed by its public URL parts. Reads the latest published
- *  version, mirroring the viewer's path handling. */
-export async function docoCardSpec(
+export interface DocoCardSpecResult {
+  spec: CardSpec;
+  canonicalPathname: string;
+}
+
+/** A doco card plus its canonical `/og/doco/...` pathname, keyed by its public
+ *  URL parts. Reads the latest published version, mirroring the viewer's path
+ *  handling and `publicLatestUrls` OG purge target. */
+export async function docoCardSpecWithMeta(
   org: string,
   project: string,
   urlPath: string,
-): Promise<CardSpec | null> {
+): Promise<DocoCardSpecResult | null> {
   const proj = await resolveProjectBySlug(org, project);
   if (proj === null) return null;
 
@@ -65,16 +71,35 @@ export async function docoCardSpec(
   const v = rows.at(0);
   if (v === undefined) return null;
 
+  const pathFromProjectRoot = pathFromSourcePath(
+    identity.pathInSource ?? pathInSource,
+    proj.subpath,
+  );
+  const canonicalPathname = `/og/doco/${encodePathSegments(`${proj.orgSlug}/${proj.projectSlug}/${pathFromProjectRoot}`)}`;
   const authors = await resolveAuthors(v.authors);
   return {
-    eyebrow: DOCO_TYPE_LABELS[v.type] ?? "Guide",
-    title: v.title,
-    breadcrumb: fromLtree(v.kind).split("/"),
-    // null renders "not verified yet"; a number renders "Pango <n>".
-    pango: v.pangoScore,
-    appliesTo: v.appliesTo,
-    author: byline(authors),
+    spec: {
+      eyebrow: DOCO_TYPE_LABELS[v.type] ?? "Guide",
+      title: v.title,
+      breadcrumb: fromLtree(v.kind).split("/"),
+      // null renders "not verified yet"; a number renders "Pango <n>".
+      pango: v.pangoScore,
+      appliesTo: v.appliesTo,
+      author: byline(authors),
+    },
+    canonicalPathname,
   };
+}
+
+/** A doco card, keyed by its public URL parts. Reads the latest published
+ *  version, mirroring the viewer's path handling. */
+export async function docoCardSpec(
+  org: string,
+  project: string,
+  urlPath: string,
+): Promise<CardSpec | null> {
+  const res = await docoCardSpecWithMeta(org, project, urlPath);
+  return res?.spec ?? null;
 }
 
 /** A topic (kind) card. Title is the registry display name of the deepest

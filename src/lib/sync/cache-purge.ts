@@ -19,6 +19,34 @@ import { env } from "$lib/server/env";
 // CF API caps each purge_cache call at 30 URLs.
 const PURGE_CHUNK_SIZE = 30;
 
+async function checkCloudflarePurgeResponse(res: Response, label: string): Promise<boolean> {
+  const body = await res.text();
+  if (!res.ok) {
+    console.error(`${label} failed (status ${res.status.toString()}): ${body.slice(0, 500)}`);
+    return false;
+  }
+  // Cloudflare returns JSON `{ success: boolean, errors: [...] }`; require valid
+  // JSON with `success: true` so empty bodies, proxy interstitials, or partial
+  // failures never look like a completed purge.
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    console.error(`${label} returned invalid JSON: ${body.slice(0, 500)}`);
+    return false;
+  }
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("success" in parsed) ||
+    parsed.success !== true
+  ) {
+    console.error(`${label} rejected by Cloudflare: ${body.slice(0, 500)}`);
+    return false;
+  }
+  return true;
+}
+
 /** Purges the entire zone cache. Reserved for rare global invalidations (a
  *  renderer version change re-renders every doco, so per-URL purging would
  *  mean enumerating the whole site). Returns whether the purge succeeded so
@@ -46,14 +74,7 @@ export async function purgeCacheEverything(): Promise<boolean> {
       },
       body: JSON.stringify({ purge_everything: true }),
     });
-    if (!res.ok) {
-      const body = await res.text();
-      console.error(
-        `Cache purge-everything failed (status ${res.status.toString()}): ${body.slice(0, 500)}`,
-      );
-      return false;
-    }
-    return true;
+    return await checkCloudflarePurgeResponse(res, "Cache purge-everything");
   } catch (err) {
     console.error("Cache purge-everything request threw", err);
     return false;
@@ -61,19 +82,20 @@ export async function purgeCacheEverything(): Promise<boolean> {
 }
 
 export async function purgeCacheUrls(urls: string[]): Promise<void> {
-  if (urls.length === 0) return;
+  const uniqueUrls = [...new Set(urls)];
+  if (uniqueUrls.length === 0) return;
 
   const zoneId = env.CLOUDFLARE_ZONE_ID;
   const purgeToken = env.CLOUDFLARE_CACHE_PURGE_TOKEN;
   if (!zoneId || !purgeToken) {
     console.warn(
-      `Cache purge skipped: CLOUDFLARE_ZONE_ID / CLOUDFLARE_CACHE_PURGE_TOKEN unset. ${urls.length.toString()} URL(s) would have been purged.`,
+      `Cache purge skipped: CLOUDFLARE_ZONE_ID / CLOUDFLARE_CACHE_PURGE_TOKEN unset. ${uniqueUrls.length.toString()} URL(s) would have been purged.`,
     );
     return;
   }
 
-  for (let i = 0; i < urls.length; i += PURGE_CHUNK_SIZE) {
-    const chunk = urls.slice(i, i + PURGE_CHUNK_SIZE);
+  for (let i = 0; i < uniqueUrls.length; i += PURGE_CHUNK_SIZE) {
+    const chunk = uniqueUrls.slice(i, i + PURGE_CHUNK_SIZE);
     try {
       const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/purge_cache`, {
         method: "POST",
@@ -83,12 +105,7 @@ export async function purgeCacheUrls(urls: string[]): Promise<void> {
         },
         body: JSON.stringify({ files: chunk }),
       });
-      if (!res.ok) {
-        const body = await res.text();
-        console.error(
-          `Cache purge failed (status ${res.status.toString()}): ${body.slice(0, 500)}`,
-        );
-      }
+      await checkCloudflarePurgeResponse(res, "Cache purge");
     } catch (err) {
       console.error("Cache purge request threw", err);
     }

@@ -22,6 +22,7 @@ import {
 import { buildDiscussionMarkdown } from "$lib/server/discussion-markdown";
 import {
   discussionRef,
+  encodeDocoUrlPath,
   isAllDigits,
   parseDiscussionNumber,
   parseVersionRef,
@@ -375,14 +376,21 @@ export interface DiscussionMarkdownOptions {
   includeEdits?: boolean;
 }
 
-/** Resolves a discussion by its public URL parts to standalone markdown, or null. */
-export async function getDiscussionMarkdown(
+export interface DiscussionMarkdownResult {
+  markdown: string;
+  canonicalRef: string;
+  canonicalPathname: string;
+}
+
+/** Resolves a discussion by its public URL parts to standalone markdown plus
+ *  its canonical `{number}-{slug}` ref and `/raw/...` pathname, or null. */
+export async function getDiscussionMarkdownWithMeta(
   orgSlug: string,
   projectSlug: string,
   docoPath: string,
   ref: string,
   options: DiscussionMarkdownOptions = {},
-): Promise<string | null> {
+): Promise<DiscussionMarkdownResult | null> {
   const proj = await resolveProjectBySlug(orgSlug, projectSlug);
   if (proj === null) return null;
   const number = parseDiscussionNumber(ref);
@@ -400,7 +408,9 @@ export async function getDiscussionMarkdown(
     proj.subpath,
   );
   const guidePath = `/${proj.orgSlug}/${proj.projectSlug}/${pathFromProjectRoot}`;
-  const url = `${SITE_URL}${guidePath}/discussions/${discussionRef(thread.number, thread.title)}`;
+  const canonicalRef = discussionRef(thread.number, thread.title);
+  const canonicalPathname = `/raw/${proj.orgSlug}/${proj.projectSlug}/${encodeDocoUrlPath(pathFromProjectRoot)}/discussions/${encodeURIComponent(canonicalRef)}`;
+  const url = `${SITE_URL}${guidePath}/discussions/${canonicalRef}`;
 
   // Prior edited versions, fetched in parallel for the posts that were edited.
   const includeEdits = options.includeEdits ?? true;
@@ -416,22 +426,41 @@ export async function getDiscussionMarkdown(
   const replyEdits = new Map<string, EditVersion[]>();
   editedReplies.forEach((reply, i) => replyEdits.set(reply.id, replyHistories[i] ?? []));
 
-  return buildDiscussionMarkdown({
+  const markdown = buildDiscussionMarkdown({
     thread,
     url,
     docoPath: guidePath,
     opEdits: opHistory ?? [],
     replyEdits,
   });
+  return { markdown, canonicalRef, canonicalPathname };
 }
 
-/** Resolves a doco's discussion list to a standalone markdown index, or null. */
-export async function getDiscussionListMarkdown(
+/** Resolves a discussion by its public URL parts to standalone markdown, or null. */
+export async function getDiscussionMarkdown(
+  orgSlug: string,
+  projectSlug: string,
+  docoPath: string,
+  ref: string,
+  options: DiscussionMarkdownOptions = {},
+): Promise<string | null> {
+  const res = await getDiscussionMarkdownWithMeta(orgSlug, projectSlug, docoPath, ref, options);
+  return res?.markdown ?? null;
+}
+
+export interface DiscussionListMarkdownResult {
+  markdown: string;
+  canonicalPathname: string;
+}
+
+/** Resolves a doco's discussion list to a standalone markdown index plus its
+ *  canonical `/raw/.../discussions` pathname, or null. */
+export async function getDiscussionListMarkdownWithMeta(
   orgSlug: string,
   projectSlug: string,
   docoPath: string,
   filter: ThreadFilter = "all",
-): Promise<string | null> {
+): Promise<DiscussionListMarkdownResult | null> {
   const proj = await resolveProjectBySlug(orgSlug, projectSlug);
   if (proj === null) return null;
   const expectedPathInSource = rebuildPathInSource(docoPath, proj.subpath);
@@ -447,6 +476,7 @@ export async function getDiscussionListMarkdown(
     proj.subpath,
   );
   const guidePath = `/${proj.orgSlug}/${proj.projectSlug}/${pathFromProjectRoot}`;
+  const canonicalPathname = `/raw/${proj.orgSlug}/${proj.projectSlug}/${encodeDocoUrlPath(pathFromProjectRoot)}/discussions`;
   const guideTitle = header.title ?? pathFromProjectRoot;
 
   const frontmatter = stringifyYaml({
@@ -468,5 +498,19 @@ export async function getDiscussionListMarkdown(
   });
   const body = lines.length > 0 ? lines.join("\n") : "_No discussions yet._";
 
-  return `---\n${frontmatter}\n---\n\n# Discussions: ${guideTitle}\n\n${body}\n`;
+  return {
+    markdown: `---\n${frontmatter}\n---\n\n# Discussions: ${guideTitle}\n\n${body}\n`,
+    canonicalPathname,
+  };
+}
+
+/** Resolves a doco's discussion list to a standalone markdown index, or null. */
+export async function getDiscussionListMarkdown(
+  orgSlug: string,
+  projectSlug: string,
+  docoPath: string,
+  filter: ThreadFilter = "all",
+): Promise<string | null> {
+  const res = await getDiscussionListMarkdownWithMeta(orgSlug, projectSlug, docoPath, filter);
+  return res?.markdown ?? null;
 }
