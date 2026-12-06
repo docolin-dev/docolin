@@ -1,7 +1,8 @@
 <script lang="ts">
   import { page } from "$app/state";
-  import { localizeHref } from "$paraglide/runtime";
+  import { baseLocale, localizeHref } from "$paraglide/runtime";
   import { SITE_URL } from "$lib/site";
+  import { canonicalAlternateLinks, docoPublicPath, encodeDocoUrlPath } from "$lib/doco-urls";
   import { ldJsonScript } from "$lib/ld-json";
   import { labelForSegment } from "$lib/components/search/kind-tree";
   import DocoView from "$lib/components/doco/DocoView.svelte";
@@ -16,14 +17,17 @@
   // kept inline so the zod-heavy schema module stays out of the client bundle.
   const noindex = $derived(doco.kind.split("/")[0] === "example");
 
-  // SEO surface: every doco page is a landing page. The canonical always
-  // points at the unversioned URL (per locale), so pinned @version views
-  // consolidate their ranking onto the living doco. Kept in the route (not the
-  // shared DocoView) so other surfaces that render DocoView, like the local
-  // preview, set their own head (e.g. noindex) instead.
-  const canonicalUrl = $derived(
-    `${SITE_URL}${localizeHref(`/${data.org.slug}/${data.project.slug}/${doco.pathFromProjectRoot}`)}`,
+  // SEO surface: every doco page is a landing page. Both the canonical and its
+  // hreflang cluster always point at the canonical unversioned URL (per locale),
+  // so pinned @version views and /index aliases consolidate cleanly onto the
+  // living doco. Kept in the route (not the shared DocoView) so other surfaces
+  // that render DocoView, like the local preview, set their own head instead.
+  const canonicalDeLocalizedPath = $derived(
+    docoPublicPath(data.org.slug, data.project.slug, encodeDocoUrlPath(doco.pathFromProjectRoot)),
   );
+  const canonicalUrl = $derived(`${SITE_URL}${localizeHref(canonicalDeLocalizedPath)}`);
+  const altLinks = $derived(canonicalAlternateLinks(canonicalDeLocalizedPath));
+  const xDefault = $derived(altLinks.find((l) => l.loc === baseLocale)?.href ?? SITE_URL);
 
   // The frontmatter description, or a body-derived excerpt when the author left
   // it blank (server-computed, see the load). Falls back to doco.description for
@@ -103,9 +107,12 @@
   // The canonicalized markdown endpoint, built from the route params so a
   // pinned @version carries through. Handed to DocoView, which shares it
   // between the copy-markdown button and the "View raw markdown" menu item.
-  const rawHref = $derived(
-    `/raw/${page.params.org ?? ""}/${page.params.project ?? ""}/${page.params.path ?? ""}`,
-  );
+  const rawHref = $derived.by(() => {
+    const org = page.params.org ?? "";
+    const project = page.params.project ?? "";
+    const path = page.params.path ?? "";
+    return path.length > 0 ? `/raw/${org}/${project}/${path}` : `/raw/${org}/${project}`;
+  });
 </script>
 
 <svelte:head>
@@ -115,6 +122,10 @@
     <meta property="og:description" content={metaDescription} />
   {/if}
   <link rel="canonical" href={canonicalUrl} />
+  {#each altLinks as link (link.loc)}
+    <link rel="alternate" hreflang={link.loc} href={link.href} />
+  {/each}
+  <link rel="alternate" hreflang="x-default" href={xDefault} />
   {#if noindex}
     <meta name="robots" content="noindex, nofollow" />
   {/if}

@@ -6,7 +6,7 @@ import { docos, versions, projects, orgs, gitSources } from "$lib/server/db/sche
 import { verifyVoteToken } from "$lib/server/mcp/vote-token";
 import { recordStamp, isVoteTokenRedeemed } from "$lib/verification/ingest";
 import { stampNetworkBucket } from "$lib/server/stamp-bucket";
-import { pathFromSourcePath } from "$lib/doco-urls";
+import { docoPublicPath, pathFromSourcePath } from "$lib/doco-urls";
 import type { StampOutcome } from "$lib/verification/score";
 
 // Human redemption of a one-time vote token (the verifyUrl an agent can surface).
@@ -53,7 +53,11 @@ export const load: PageServerLoad = async ({ params, locals, setHeaders }) => {
     // Spent links show the redeemed state on load, not only after a failed POST.
     alreadyVerified: await isVoteTokenRedeemed(claims.nonce),
     title: v.title,
-    docoUrl: `/${v.orgSlug}/${v.projectSlug}/${pathFromSourcePath(v.pathInSource ?? "", v.subpath)}`,
+    docoUrl: docoPublicPath(
+      v.orgSlug,
+      v.projectSlug,
+      pathFromSourcePath(v.pathInSource ?? "", v.subpath),
+    ),
     appliesTo: v.appliesTo,
     signedIn: locals.dbUser !== null,
   };

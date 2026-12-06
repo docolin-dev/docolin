@@ -23,7 +23,10 @@
   } from "$lib/preview/open-folder";
   import { renderPreviewDoco, type RenderedPreview } from "$lib/preview/render-doco";
   import {
+    barePreviewRedirectHref,
     firstDocoPath,
+    previewDocoHref,
+    resolvePreviewRouteKey,
     type ImportedDocoError,
     type ImportedProject,
   } from "$lib/preview/import-project";
@@ -52,13 +55,21 @@
   let refreshing = $state(false);
   let uploadInput = $state<HTMLInputElement | null>(null);
 
-  // The doco to show within the project. An empty route path lands on the first
-  // doco (a project entry point until a richer index exists).
-  const docoKey = $derived.by(() => {
-    if (session === null) return "";
-    if (routePath !== "") return routePath;
-    return session.project.docos.keys().next().value ?? "";
-  });
+  // The doco to show within the project. An empty route path always maps to
+  // project-root `index` (mirroring production `/{org}/{project}`), so clicking
+  // a broken `../index.md` link in-session shows `doco_not_found` instead of
+  // silently displaying another doco.
+  const docoKey = $derived(session === null ? "" : resolvePreviewRouteKey(routePath));
+
+  // When opening or recovering a session directly at bare `/preview/{id}` for a
+  // project without a root `index`, redirect to the first doco instead of
+  // landing on `doco_not_found`.
+  async function redirectBareWithoutIndex(s: PreviewSession): Promise<void> {
+    const target = barePreviewRedirectHref(routePath, s.meta.id, s.project);
+    if (target !== null) {
+      await goto(localizeHref(target), { replaceState: true });
+    }
+  }
 
   // Load the session for the current id.
   $effect(() => {
@@ -71,14 +82,7 @@
       if (result.status === "ok") {
         session = result.session;
         saveProject({ ...result.session.meta, lastOpenedAt: Date.now() });
-        // Landed on the bare project URL: open the first doco so the URL points
-        // at a real page (and bookmarks / recents without a remembered path work).
-        if (routePath === "") {
-          const first = firstDocoPath(result.session.project);
-          if (first !== null) {
-            await goto(localizeHref(`/preview/${wantId}/${first}`), { replaceState: true });
-          }
-        }
+        await redirectBareWithoutIndex(result.session);
       } else if (result.status === "not_found") {
         status = "not_found";
       } else {
@@ -178,7 +182,7 @@
     const next = await changeProjectSubpath(s, subpath);
     session = next;
     const first = firstDocoPath(next.project);
-    await goto(localizeHref(`/preview/${next.meta.id}/${first ?? ""}`), { replaceState: true });
+    await goto(localizeHref(previewDocoHref(next.meta.id, first)), { replaceState: true });
   }
 
   onMount(() => {
@@ -277,8 +281,10 @@
     const handle = await pickDirectory();
     if (handle === null) return;
     const next = await reopenDirectory(meta, handle);
+    if (id !== meta.id) return;
     reopenMeta = null;
     session = next;
+    await redirectBareWithoutIndex(next);
   }
 
   function onUpload(event: Event): void {
@@ -288,8 +294,10 @@
     if (files.length === 0 || meta === null) return;
     void (async () => {
       const next = await reuploadFiles(files, meta);
+      if (id !== meta.id) return;
       reopenMeta = null;
       session = next;
+      await redirectBareWithoutIndex(next);
     })();
   }
 

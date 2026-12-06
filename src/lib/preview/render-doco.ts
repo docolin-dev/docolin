@@ -7,7 +7,12 @@ import {
 } from "$lib/doco/resolve-link";
 import { isRelativePath, resolveRelativePath } from "$lib/sync/path-resolve";
 import { parseTimeEstimate } from "$lib/sync/time-estimate";
-import { pathFromSourcePath } from "$lib/doco-urls";
+import {
+  PROJECT_INDEX_PATH,
+  docoPublicPath,
+  isProjectIndexPath,
+  pathFromSourcePath,
+} from "$lib/doco-urls";
 import { renderMarkdownPreview } from "$lib/markdown-shared";
 import { extractToc, extractReadingMinutes } from "$lib/markdown/render";
 import type { DocoFrontmatter } from "$lib/sync/frontmatter-schema";
@@ -102,7 +107,11 @@ export async function renderPreviewDoco(
     },
     rewriteLink: (url) => {
       const resolved = resolveLink(url, linkCtxFor(doco.pathInSource));
-      if (resolved.startsWith(docoPrefix)) {
+      if (resolved === websiteBase || resolved.startsWith(`${websiteBase}#`)) {
+        if (!ctx.project.docos.has(PROJECT_INDEX_PATH)) {
+          warnings.push({ kind: "broken-link", detail: url });
+        }
+      } else if (resolved.startsWith(docoPrefix)) {
         const key = resolved.slice(docoPrefix.length).split("#")[0];
         if (!ctx.project.docos.has(key)) warnings.push({ kind: "broken-link", detail: url });
       }
@@ -112,8 +121,17 @@ export async function renderPreviewDoco(
     // them into the preview's URL space, like the sync maps them into the
     // project's. docolin repos leave `/` links alone.
     rewriteAbsoluteLink: mintlify
-      ? (url) =>
-          `${websiteBase}/${pathFromSourcePath(url.startsWith("/") ? url.slice(1) : url, null)}`
+      ? (url) => {
+          const { path, fragment } = splitFragment(url);
+          const stripped = pathFromSourcePath(path.startsWith("/") ? path.slice(1) : path, null);
+          const isRootIndex = stripped.length === 0 || isProjectIndexPath(stripped);
+          const targetKey = isRootIndex ? PROJECT_INDEX_PATH : stripped;
+          if (!ctx.project.docos.has(targetKey)) {
+            warnings.push({ kind: "broken-link", detail: url });
+          }
+          const target = isRootIndex ? websiteBase : `${websiteBase}/${stripped}`;
+          return `${target}${fragment}`;
+        }
       : undefined,
   });
   const bodyHtml = await renderMarkdownPreview(converted, {
@@ -192,21 +210,26 @@ function resolveNav(
 ): ResolvedNavLink | null {
   if (raw === undefined) return null;
 
-  const { path } = splitFragment(raw);
+  const { path, fragment } = splitFragment(raw);
+  const previewBase = `/preview/${ctx.projectId}`;
   let targetKey: string | null = null;
   if (isRelativePath(path)) {
     targetKey = pathFromSourcePath(
       resolveRelativePath(doco.pathInSource, path),
       ctx.project.effectiveSubpath,
     );
-  } else if (path.startsWith(`/preview/${ctx.projectId}/`)) {
-    targetKey = path.slice(`/preview/${ctx.projectId}/`.length);
+  } else if (path === previewBase) {
+    targetKey = PROJECT_INDEX_PATH;
+  } else if (path.startsWith(`${previewBase}/`)) {
+    const rest = path.slice(`${previewBase}/`.length);
+    targetKey = rest.length === 0 ? PROJECT_INDEX_PATH : rest;
   } else if (ctx.project.mintlify !== null && path.startsWith("/")) {
     // Mintlify habit: prev/next written docs-root-absolute ("/devtools/mcp").
     // That's already the path-from-project-root, so it resolves like the
     // body's absolute links do. Plain docolin repos keep the raw fallback
     // (a site-absolute link there points at docolin itself, not this project).
-    targetKey = pathFromSourcePath(path.slice(1), null);
+    const stripped = pathFromSourcePath(path.slice(1), null);
+    targetKey = stripped.length === 0 ? PROJECT_INDEX_PATH : stripped;
   }
 
   if (targetKey !== null) {
@@ -216,7 +239,7 @@ function resolveNav(
         kind: "resolved",
         title: target.frontmatter.title,
         kindPath: target.frontmatter.docolin.kind,
-        href: `/preview/${ctx.projectId}/${target.pathFromProjectRoot}`,
+        href: `${docoPublicPath("preview", ctx.projectId, target.pathFromProjectRoot)}${fragment}`,
       };
     }
   }

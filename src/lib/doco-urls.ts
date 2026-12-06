@@ -1,4 +1,4 @@
-import { baseLocale, locales } from "$paraglide/runtime";
+import { baseLocale, locales, localizeUrl } from "$paraglide/runtime";
 import { SITE_URL } from "$lib/site";
 import { slugify } from "$lib/slug";
 
@@ -133,6 +133,74 @@ export function encodeDocoUrlPath(rawPath: string): string {
   return url.pathname.slice(1);
 }
 
+/** Root doco stem that resolves at the bare `/{org}/{project}` project URL. */
+export const PROJECT_INDEX_PATH = "index";
+
+/** True when `pathFromProjectRoot` is the project-root index (`index.md` / `index.mdx`).
+ *  Nested `foo/index.md` is intentionally excluded so it cannot collide with `foo.md`. */
+export function isProjectIndexPath(pathFromProjectRoot: string): boolean {
+  return pathFromProjectRoot === PROJECT_INDEX_PATH;
+}
+
+/** Public unversioned URL pathname for a doco. The project-root `index` doco
+ *  uses the bare `/{org}/{project}` URL; all other docos use
+ *  `/{org}/{project}/{pathFromProjectRoot}`. */
+export function docoPublicPath(
+  orgSlug: string,
+  projectSlug: string,
+  pathFromProjectRoot: string,
+): string {
+  if (isProjectIndexPath(pathFromProjectRoot)) {
+    return `/${orgSlug}/${projectSlug}`;
+  }
+  return `/${orgSlug}/${projectSlug}/${pathFromProjectRoot}`;
+}
+
+/** Top-level app route segments that can never be org slugs (reserved handles
+ *  or multi-segment app subtrees). Shared by hovercard previews and eager
+ *  prefetch so both classify 2-segment `/{org}/{project}` links identically.
+ *  Excludes 1-segment unreserved static routes like `/for-projects`, which
+ *  remain valid org handles at depth 2+. */
+export const NON_ORG_APP_SEGMENTS: ReadonlySet<string> = new Set([
+  "dashboard",
+  "onboarding",
+  "preview",
+  "search",
+  "verify",
+  "privacy",
+  "terms",
+  "og",
+  "about",
+  "compare",
+  "sponsor",
+  "browse",
+  "mcp",
+]);
+
+/** All canonical de-localized HTML page pathnames that serve a doco's latest
+ *  version and are purged by `publicLatestUrls`. Project-root `index` docos are
+ *  served at both `/{org}/{project}` and `/{org}/{project}/index`. */
+export function canonicalDocoPagePathnames(args: {
+  orgSlug: string;
+  projectSlug: string;
+  pathFromProjectRoot: string;
+}): string[] {
+  const encodedPath = encodeDocoUrlPath(args.pathFromProjectRoot);
+  const explicit = `/${args.orgSlug}/${args.projectSlug}/${encodedPath}`;
+  if (!isProjectIndexPath(args.pathFromProjectRoot)) return [explicit];
+  return [`/${args.orgSlug}/${args.projectSlug}`, explicit];
+}
+
+/** Localized `hreflang` alternate URLs for a canonical de-localized pathname. */
+export function canonicalAlternateLinks(
+  deLocalizedCanonicalPath: string,
+): { loc: (typeof locales)[number]; href: string }[] {
+  return locales.map((loc) => ({
+    loc,
+    href: localizeUrl(`${SITE_URL}${deLocalizedCanonicalPath}`, { locale: loc }).href,
+  }));
+}
+
 /** Canonical de-localized SvelteKit `__data.json` pathname for a latest doco
  *  (mirrors SvelteKit's `add_data_suffix`: `.html` -> `.html__data.json`,
  *  all others -> `/__data.json`). Shared by `publicLatestUrls` and viewer
@@ -145,6 +213,23 @@ export function canonicalDocoDataPathname(args: {
   const encodedPath = encodeDocoUrlPath(args.pathFromProjectRoot);
   const basePath = `/${args.orgSlug}/${args.projectSlug}/${encodedPath}`;
   return encodedPath.endsWith(".html") ? `${basePath}__data.json` : `${basePath}/__data.json`;
+}
+
+/** All canonical de-localized SvelteKit `__data.json` pathnames that serve a
+ *  doco's latest version and are purged by `publicLatestUrls`. Project-root
+ *  `index` docos are served at both `/{org}/{project}` and `/{org}/{project}/index`. */
+export function canonicalDocoDataPathnames(args: {
+  orgSlug: string;
+  projectSlug: string;
+  pathFromProjectRoot: string;
+}): string[] {
+  const explicit = canonicalDocoDataPathname(args);
+  if (!isProjectIndexPath(args.pathFromProjectRoot)) return [explicit];
+  const projectBase = `/${args.orgSlug}/${args.projectSlug}`;
+  const rootData = projectBase.endsWith(".html")
+    ? `${projectBase}__data.json`
+    : `${projectBase}/__data.json`;
+  return [rootData, explicit];
 }
 
 /** Canonical query string for `/api/doco-preview`, shared by `popovers.ts`,
@@ -162,15 +247,16 @@ export type ParseDocoPreviewResult =
 /** Parses and percent-decodes the `url` query parameter of `/api/doco-preview`.
  *  Client links and `publicLatestUrls` pass a WHATWG-encoded pathname inside
  *  `?url=...`; `URLSearchParams.get` decodes the query layer once, and this
- *  decodes each path segment once back to the raw `pathFromProjectRoot`. */
+ *  decodes each path segment once back to the raw `pathFromProjectRoot`.
+ *  A 2-segment `/{org}/{project}` target resolves to the project-root `index`. */
 export function parseDocoPreviewTarget(rawUrlParam: string | null): ParseDocoPreviewResult {
   if (!rawUrlParam?.startsWith("/")) return { ok: false, status: 400 };
   const rawParts = rawUrlParam
     .slice(1)
     .split("/")
     .filter((part) => part.length > 0);
-  // A doco link is /{org}/{project}/{path}; anything shorter isn't one.
-  if (rawParts.length < 3) return { ok: false, status: 404 };
+  // A doco link is /{org}/{project} (project-root index) or /{org}/{project}/{path}.
+  if (rawParts.length < 2) return { ok: false, status: 404 };
 
   const decodedParts: string[] = [];
   for (const segment of rawParts) {
@@ -186,7 +272,12 @@ export function parseDocoPreviewTarget(rawUrlParam: string | null): ParseDocoPre
     decodedParts.push(decoded);
   }
   const [orgSlug, projectSlug, ...rest] = decodedParts;
-  return { ok: true, orgSlug, projectSlug, pathFromProjectRoot: rest.join("/") };
+  return {
+    ok: true,
+    orgSlug,
+    projectSlug,
+    pathFromProjectRoot: rest.length === 0 ? PROJECT_INDEX_PATH : rest.join("/"),
+  };
 }
 
 // Public URLs for one doco across every locale paraglide is configured for,
@@ -206,6 +297,11 @@ export function publicLatestUrls(args: {
   const encodedPath = encodeDocoUrlPath(args.pathFromProjectRoot);
   const basePath = `/${args.orgSlug}/${args.projectSlug}/${encodedPath}`;
   const dataPath = canonicalDocoDataPathname(args);
+  const isRootIndex = isProjectIndexPath(args.pathFromProjectRoot);
+  const projectBasePath = `/${args.orgSlug}/${args.projectSlug}`;
+  const projectDataPath = projectBasePath.endsWith(".html")
+    ? `${projectBasePath}__data.json`
+    : `${projectBasePath}/__data.json`;
   const ogPath = encodePathSegments(
     `${args.orgSlug}/${args.projectSlug}/${args.pathFromProjectRoot}`,
   );
@@ -216,12 +312,21 @@ export function publicLatestUrls(args: {
       `${SITE_URL}${prefix}${basePath}`,
       `${SITE_URL}${prefix}${dataPath}?x-sveltekit-invalidated=01`,
     );
+    if (isRootIndex) {
+      urls.push(
+        `${SITE_URL}${prefix}${projectBasePath}`,
+        `${SITE_URL}${prefix}${projectDataPath}?x-sveltekit-invalidated=01`,
+      );
+    }
   }
   urls.push(
     `${SITE_URL}/og/doco/${ogPath}`,
     `${SITE_URL}/api/doco-preview${canonicalDocoPreviewSearch(basePath)}`,
     `${SITE_URL}/raw${basePath}`,
   );
+  if (isRootIndex) {
+    urls.push(`${SITE_URL}/raw${projectBasePath}`);
+  }
   return urls;
 }
 
@@ -344,8 +449,12 @@ export function discussionUrls(args: {
     for (const query of DISCUSSION_LIST_CANONICAL_QUERIES) {
       urls.push(`${SITE_URL}/raw/${base}${query}`);
     }
-    // `/raw/{org}/{project}/{path}` embeds `discussions.total` and `answered`.
+    // `/raw/{org}/{project}/{path}` (and `/raw/{org}/{project}` for root index)
+    // embeds `discussions.total` and `answered`.
     urls.push(`${SITE_URL}/raw/${docoRawPath}`);
+    if (isProjectIndexPath(args.pathFromProjectRoot)) {
+      urls.push(`${SITE_URL}/raw/${args.orgSlug}/${args.projectSlug}`);
+    }
     return urls;
   }
 

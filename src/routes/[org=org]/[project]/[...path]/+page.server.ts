@@ -1,5 +1,5 @@
 import { error, fail } from "@sveltejs/kit";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { dev } from "$app/environment";
 import type { Actions, PageServerLoad } from "./$types";
 import { db } from "$lib/server/db";
@@ -19,9 +19,14 @@ import {
 } from "$lib/server/doco-resolve";
 import { fileDeletionRequest, submitReport } from "$lib/server/moderation";
 import {
-  canonicalDocoDataPathname,
+  PROJECT_INDEX_PATH,
+  canonicalDocoDataPathnames,
+  canonicalDocoPagePathnames,
+  docoPublicPath,
   pathFromSourcePath,
+  rawUrlSearch,
   rebuildPathInSource,
+  stripDocExtension,
   parseVersionRef,
 } from "$lib/doco-urls";
 import { resolveAuthors, type ResolvedAuthor } from "$lib/server/authors";
@@ -60,7 +65,7 @@ import { PANGO_PAGES, PANGO_SITEMAP } from "./pango/pages.ts";
 //     transient failure on `__data.json` (which SvelteKit serializes with HTTP
 //     200) can never be cached at the edge.
 
-export const load: PageServerLoad = async ({ params, request, setHeaders, isDataRequest }) => {
+export const load: PageServerLoad = async ({ params, request, url, setHeaders, isDataRequest }) => {
   // Pango's jungle gym: a dev-only markdown playground. Renders pages from local
   // files instead of the database, split across a sidebar sitemap, so markdown
   // rendering can be iterated live with one source of truth. Never reachable in
@@ -148,10 +153,13 @@ export const load: PageServerLoad = async ({ params, request, setHeaders, isData
     } satisfies DocoViewData;
   }
 
-  // Optional @-suffix selects a specific version: `path@123` for a numeric
-  // versionNumber, `path@abc1234` (4+ hex chars) for a commit SHA prefix.
-  // Truncated SHAs are allowed as long as exactly one version matches.
-  const { pathPart, versionRef } = parseVersionRef(params.path);
+  // Bare `/{org}/{project}` (empty rest param) resolves the project-root
+  // `index.md` / `index.mdx` doco in place. Optional @-suffix selects a specific
+  // version: `path@123` for a numeric versionNumber, `path@abc1234` (4+ hex
+  // chars) for a commit SHA prefix. Truncated SHAs are allowed as long as
+  // exactly one version matches.
+  const effectivePath = params.path === "" ? PROJECT_INDEX_PATH : params.path;
+  const { pathPart, versionRef } = parseVersionRef(effectivePath);
 
   // Round trip 1: resolve org + project + git_source + one deterministic doco
   // identity (CTE) + requested version in one query. Latest URLs require
@@ -219,6 +227,11 @@ export const load: PageServerLoad = async ({ params, request, setHeaders, isData
   // SvelteKit answers failed `__data.json` loads with HTTP 200 and preserves
   // any earlier `setHeaders`, which would edge-cache transient errors.
   const requestUrl = new URL(request.url);
+  const canonicalCoords = {
+    orgSlug: doco.orgSlug,
+    projectSlug: doco.projectSlug,
+    pathFromProjectRoot,
+  };
   setHeaders({
     "cache-control": docoViewerCacheControl(
       versionRef,
@@ -226,11 +239,12 @@ export const load: PageServerLoad = async ({ params, request, setHeaders, isData
       doco.matchingDocoCount,
       requestUrl.search,
       requestUrl.pathname,
-      canonicalDocoDataPathname({
-        orgSlug: doco.orgSlug,
-        projectSlug: doco.projectSlug,
-        pathFromProjectRoot,
-      }),
+      canonicalDocoDataPathnames(canonicalCoords),
+      {
+        pagePathname: url.pathname,
+        pageSearch: rawUrlSearch(url),
+        expectedLatestPagePathnames: canonicalDocoPagePathnames(canonicalCoords),
+      },
     ),
   });
 
@@ -308,22 +322,31 @@ interface NavLinkContext {
   defaultBranch: string;
 }
 
-function navCandidatePath(raw: string | null, ctx: NavLinkContext): string | null {
-  if (raw === null) return null;
+function navCandidatePaths(raw: string | null, ctx: NavLinkContext): string[] {
+  if (raw === null) return [];
   // Ground truth at read time: does this point at an existing doco in this
   // project? The DB is more accurate than an extension heuristic and handles
-  // `.md` and Mintlify `.mdx` alike. Compute a candidate source path for
-  // relative and same-project-absolute links (resolveRelativePath preserves the
-  // extension, so an .mdx target is found).
+  // `.md` and Mintlify `.mdx` alike. Compute candidate source paths for
+  // relative and same-project-absolute links (resolveRelativePath preserves
+  // explicit extensions, while extensionless website paths check both `.md`
+  // and `.mdx`).
   const { path: pathPart } = splitFragment(raw);
-  const sameProjectPrefix = `/${ctx.orgSlug}/${ctx.projectSlug}/`;
+  const projectRoot = `/${ctx.orgSlug}/${ctx.projectSlug}`;
+  const sameProjectPrefix = `${projectRoot}/`;
   if (isRelativePath(pathPart)) {
-    return resolveRelativePath(ctx.currentPathInSource, pathPart);
+    return [resolveRelativePath(ctx.currentPathInSource, pathPart)];
   }
-  if (pathPart.startsWith(sameProjectPrefix)) {
-    return rebuildPathInSource(pathPart.slice(sameProjectPrefix.length), ctx.subpath);
+  let stem: string | null = null;
+  if (pathPart === projectRoot) {
+    stem = PROJECT_INDEX_PATH;
+  } else if (pathPart.startsWith(sameProjectPrefix)) {
+    const rest = pathPart.slice(sameProjectPrefix.length);
+    stem = rest.length === 0 ? PROJECT_INDEX_PATH : rest;
   }
-  return null;
+  if (stem === null) return [];
+  const mdPath = rebuildPathInSource(stem, ctx.subpath);
+  const base = stripDocExtension(mdPath);
+  return [`${base}.md`, `${base}.mdx`];
 }
 
 function fallbackNavLink(raw: string, ctx: NavLinkContext): ResolvedNavLink {
@@ -354,11 +377,11 @@ async function resolveNavLinks(
   nextRaw: string | null,
   ctx: NavLinkContext,
 ): Promise<[ResolvedNavLink | null, ResolvedNavLink | null]> {
-  const prevCandidate = navCandidatePath(prevRaw, ctx);
-  const nextCandidate = navCandidatePath(nextRaw, ctx);
-  const uniqueCandidates = [...new Set([prevCandidate, nextCandidate].filter((p) => p !== null))];
+  const prevCandidates = navCandidatePaths(prevRaw, ctx);
+  const nextCandidates = navCandidatePaths(nextRaw, ctx);
+  const uniqueCandidates = [...new Set([...prevCandidates, ...nextCandidates])];
 
-  const resolvedByPath = new Map<string, ResolvedNavLink>();
+  const resolvedRows: { pathInSource: string; card: ResolvedNavLink }[] = [];
   if (uniqueCandidates.length > 0) {
     const rows = await db
       .select({
@@ -373,29 +396,39 @@ async function resolveNavLinks(
           eq(docosTable.gitSourceId, ctx.gitSourceId),
           inArray(docosTable.pathInSource, uniqueCandidates),
         ),
-      );
+      )
+      .orderBy(sql`${docosTable.deletedAt} IS NOT NULL ASC`, asc(docosTable.pathInSource));
     for (const target of rows) {
       if (target.pathInSource === null) continue;
       const pathFromRoot = pathFromSourcePath(target.pathInSource, ctx.subpath);
-      resolvedByPath.set(target.pathInSource, {
-        kind: "resolved",
-        title: target.title,
-        kindPath: fromLtree(target.kind),
-        href: `/${ctx.orgSlug}/${ctx.projectSlug}/${pathFromRoot}`,
+      resolvedRows.push({
+        pathInSource: target.pathInSource,
+        card: {
+          kind: "resolved",
+          title: target.title,
+          kindPath: fromLtree(target.kind),
+          href: docoPublicPath(ctx.orgSlug, ctx.projectSlug, pathFromRoot),
+        },
       });
     }
   }
 
-  const pick = (raw: string | null, candidate: string | null): ResolvedNavLink | null => {
+  const pick = (raw: string | null, candidates: string[]): ResolvedNavLink | null => {
     if (raw === null) return null;
-    if (candidate !== null) {
-      const card = resolvedByPath.get(candidate);
-      if (card !== undefined) return card;
+    if (candidates.length > 0) {
+      const candidateSet = new Set(candidates);
+      const match = resolvedRows.find((row) => candidateSet.has(row.pathInSource));
+      if (match !== undefined) {
+        const { fragment } = splitFragment(raw);
+        return fragment.length > 0
+          ? { ...match.card, href: `${match.card.href}${fragment}` }
+          : match.card;
+      }
     }
     return fallbackNavLink(raw, ctx);
   };
 
-  return [pick(prevRaw, prevCandidate), pick(nextRaw, nextCandidate)];
+  return [pick(prevRaw, prevCandidates), pick(nextRaw, nextCandidates)];
 }
 
 function fieldStr(form: FormData, key: string): string {
@@ -441,7 +474,10 @@ export const actions = {
       reportedByUserId: locals.dbUser.id,
       reason,
       details,
-      targetUrl: `/${params.org}/${params.project}/${params.path}`,
+      targetUrl:
+        params.path === ""
+          ? `/${params.org}/${params.project}`
+          : `/${params.org}/${params.project}/${params.path}`,
     });
     if (!res.ok) {
       return fail(res.reason === "invalid_reason" ? 400 : 404, {
@@ -473,7 +509,10 @@ export const actions = {
       reason,
       details,
       user: { id: locals.dbUser.id, isPlatformAdmin: locals.dbUser.isPlatformAdmin },
-      targetUrl: `/${params.org}/${params.project}/${params.path}`,
+      targetUrl:
+        params.path === ""
+          ? `/${params.org}/${params.project}`
+          : `/${params.org}/${params.project}/${params.path}`,
     });
     if (!res.ok) {
       return fail(res.reason === "forbidden" ? 403 : res.reason === "invalid_reason" ? 400 : 404, {

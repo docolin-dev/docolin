@@ -62,6 +62,12 @@ describe("resolveLink (published)", () => {
     expect(resolveLink("mailto:a@example.com", published)).toBe("mailto:a@example.com");
   });
 
+  it("resolves project-root index.md to the bare project URL while keeping nested index.md explicit", () => {
+    expect(resolveLink("../index.md", published)).toBe("/docolin/docolin");
+    expect(resolveLink("../index.md#welcome", published)).toBe("/docolin/docolin#welcome");
+    expect(resolveLink("./index.md", published)).toBe("/docolin/docolin/authoring/index");
+  });
+
   it("encodes spaces in a forge path", () => {
     expect(resolveLink("./a b.txt", published)).toBe(
       "https://github.com/docolin-dev/docs/blob/abc1234/docs/authoring/a%20b.txt",
@@ -74,6 +80,7 @@ describe("resolveLink (preview)", () => {
     expect(resolveLink("./quickstart.md", preview)).toBe(
       "/preview/docolin-x1/authoring/quickstart",
     );
+    expect(resolveLink("../index.md", preview)).toBe("/preview/docolin-x1");
   });
 
   it("serves a non-doco repo file from the local blob route, not the forge", () => {

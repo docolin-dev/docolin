@@ -1,3 +1,4 @@
+import { docoPublicPath } from "$lib/doco-urls";
 import type { SitemapNode } from "../sitemap-schema";
 
 // Converts a Mintlify `navigation` config into a docolin sitemap (the sidebar).
@@ -103,7 +104,7 @@ function pageNode(page: string, ctx: NavContext): SitemapNode | null {
   if (path.length === 0 || path.startsWith("http://") || path.startsWith("https://")) return null;
   return {
     title: humanize(lastSegment(path)),
-    url: `/${ctx.orgSlug}/${ctx.projectSlug}/${path}`,
+    url: docoPublicPath(ctx.orgSlug, ctx.projectSlug, path),
   };
 }
 

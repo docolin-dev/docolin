@@ -2,7 +2,7 @@ import { and, asc, desc, eq, exists, inArray, isNotNull, like, sql, type SQL } f
 import { db } from "$lib/server/db";
 import { docos as docosTable, gitSources, orgs, projects, versions } from "$lib/server/db/schema";
 import { fromLtree } from "$lib/server/db/schema/types";
-import { stripDocExtension, type VersionRef } from "$lib/doco-urls";
+import { isCanonicalLocalizedPathname, stripDocExtension, type VersionRef } from "$lib/doco-urls";
 
 // Shared (org, project) and doco-identity resolution. The public doco viewer
 // and the discussions routes both need to turn an `/{org}/{project}/{path}`
@@ -179,27 +179,52 @@ export function isImmutableDocoVersion(
   );
 }
 
+export interface DocoViewerCacheCanonical {
+  /** Incoming localized page pathname (`event.url.pathname`), before Paraglide strips `/en`. */
+  pagePathname: string;
+  /** Raw query string from the incoming page URL (`rawUrlSearch(event.url)`). */
+  pageSearch: string;
+  /** De-localized canonical page pathnames purged by `publicLatestUrls`. */
+  expectedLatestPagePathnames: readonly string[];
+}
+
+function matchesExpectedDataPathname(
+  requestPathname: string | undefined,
+  expected: string | readonly string[] | undefined,
+): boolean {
+  if (expected === undefined) return true;
+  if (typeof expected === "string") return requestPathname === expected;
+  return requestPathname !== undefined && expected.includes(requestPathname);
+}
+
 /** Cache-Control policy for the public doco viewer. Full 40-char commit SHA
- *  HTML responses matching a single doco row are immutable. SvelteKit
- *  `__data.json` requests are edge-cached with `max-age=0` (never `immutable`)
- *  only for the canonical `?x-sveltekit-invalidated=01` query string (matching
- *  what `publicLatestUrls` purges); trailing-slash or extra-query variants
- *  stay `private, no-store`, and explicit versioned data requests (not purged
- *  on sync) use a shorter 5-minute edge TTL. */
+ *  HTML responses matching a single doco row are immutable. Latest HTML and
+ *  SvelteKit `__data.json` requests are edge-cached with `max-age=0` (never
+ *  `immutable`) only when the incoming localized pathname, raw query string,
+ *  and data suffix match what `publicLatestUrls` purges; non-canonical query
+ *  strings, explicit base-locale `/en/...` prefixes, and trailing-slash data
+ *  requests stay `private, no-store`. Explicit versioned data requests (not
+ *  purged on sync) use a shorter 5-minute edge TTL. */
 export function docoViewerCacheControl(
   versionRef: VersionRef | null,
   isDataRequest: boolean,
   matchingDocoCount: number,
   requestSearch: string = CANONICAL_DATA_SEARCH,
   requestPathname?: string,
-  expectedLatestDataPathname?: string,
+  expectedLatestDataPathname?: string | readonly string[],
+  canonicalPage?: DocoViewerCacheCanonical,
 ): string {
+  const hasCanonicalLatestPagePathname =
+    canonicalPage === undefined ||
+    canonicalPage.expectedLatestPagePathnames.some((base) =>
+      isCanonicalLocalizedPathname(canonicalPage.pagePathname, base),
+    );
   if (isDataRequest) {
     if (requestSearch !== CANONICAL_DATA_SEARCH) return DOCO_CACHE_DATA_REQUEST;
     if (versionRef === null) {
       if (
-        expectedLatestDataPathname !== undefined &&
-        requestPathname !== expectedLatestDataPathname
+        !hasCanonicalLatestPagePathname ||
+        !matchesExpectedDataPathname(requestPathname, expectedLatestDataPathname)
       ) {
         return DOCO_CACHE_DATA_REQUEST;
       }
@@ -209,6 +234,11 @@ export function docoViewerCacheControl(
   }
   if (isImmutableDocoVersion(versionRef, matchingDocoCount)) {
     return DOCO_CACHE_IMMUTABLE;
+  }
+  if (versionRef === null && canonicalPage !== undefined) {
+    if (!hasCanonicalLatestPagePathname || canonicalPage.pageSearch.length > 0) {
+      return DOCO_CACHE_DATA_REQUEST;
+    }
   }
   return DOCO_CACHE_REVALIDATE;
 }

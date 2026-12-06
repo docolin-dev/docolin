@@ -21,7 +21,7 @@
     uploadPending,
     type PendingSource,
   } from "$lib/preview/open-folder";
-  import { firstDocoPath } from "$lib/preview/import-project";
+  import { firstDocoPath, previewDocoHref } from "$lib/preview/import-project";
   import type { PreviewSession } from "$lib/preview/preview-session";
   import { renderMarkdownPreview } from "$lib/markdown-shared";
 
@@ -88,7 +88,7 @@
 
   async function onOpened(session: PreviewSession): Promise<void> {
     const path = firstDocoPath(session.project);
-    await goto(localizeHref(`/preview/${session.meta.id}/${path ?? ""}`));
+    await goto(localizeHref(previewDocoHref(session.meta.id, path)));
   }
 
   function retryFs(): void {
@@ -141,7 +141,7 @@
       {#each projects as p (p.id)}
         <div class="relative">
           <a
-            href={localizeHref(`/preview/${p.id}/${p.lastPath ?? ""}`)}
+            href={localizeHref(previewDocoHref(p.id, p.lastPath))}
             class="bg-background border-foreground/15 hover:border-primary group flex h-full flex-col border p-6 transition-colors"
           >
             <div class="flex items-center gap-3 pr-8">

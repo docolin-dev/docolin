@@ -72,6 +72,8 @@ docolin.com/{org-or-user}/{project}/{path-from-project-root}
 
 For example, `docolin.com/docolin/docolin/authoring/quickstart`. With no version suffix, a hard URL serves the **latest published version**, the most recent commit docolin has synced and published, not necessarily the newest commit upstream. So the content only changes when a sync runs, which keeps shared links predictable.
 
+If you place an `index.md` (or `index.mdx`) at the root of your docs folder, it also resolves at the bare project URL `docolin.com/{org-or-user}/{project}` without needing `/index` at the end. Both URLs work, and `/{org-or-user}/{project}` is the canonical link you can share for your project.
+
 !!! info "How docolin tells them apart"
     The first path segment decides. Because every top-level kind domain (`os`, `network`, `data`, ...) is a [reserved handle](./frontmatter.md#kind-required) that no user or org can claim, a leading `network/` is unambiguously a soft link and a leading `cloudflare/` is unambiguously a project.
 

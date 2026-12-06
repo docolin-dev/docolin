@@ -3,7 +3,12 @@ import { db } from "$lib/server/db";
 import { kinds, versions } from "$lib/server/db/schema";
 import { fromLtree, toLtree } from "$lib/server/db/schema/types";
 import { resolveProjectBySlug, resolveDocoIdentity } from "$lib/server/doco-resolve";
-import { encodePathSegments, pathFromSourcePath, rebuildPathInSource } from "$lib/doco-urls";
+import {
+  PROJECT_INDEX_PATH,
+  encodePathSegments,
+  pathFromSourcePath,
+  rebuildPathInSource,
+} from "$lib/doco-urls";
 import { resolveAuthors, type ResolvedAuthor } from "$lib/server/authors";
 import { getProfile } from "$lib/server/profile";
 import type { CardSpec } from "./types";
@@ -50,7 +55,8 @@ export async function docoCardSpecWithMeta(
   const proj = await resolveProjectBySlug(org, project);
   if (proj === null) return null;
 
-  const pathInSource = rebuildPathInSource(urlPath, proj.subpath);
+  const effectivePath = urlPath === "" ? PROJECT_INDEX_PATH : urlPath;
+  const pathInSource = rebuildPathInSource(effectivePath, proj.subpath);
   const identity = await resolveDocoIdentity(proj.gitSourceId, pathInSource);
   if (identity === null) return null;
   const latestVersionId = identity.latestPublishedVersionId;

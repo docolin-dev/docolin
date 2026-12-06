@@ -8,7 +8,8 @@ import { resolveProjectBySlug, resolveDocoIdentity } from "$lib/server/doco-reso
 import { listThreads, type ThreadFilter } from "$lib/server/discussions";
 import { recordStamp } from "$lib/verification/ingest";
 import { signVoteToken, verifyVoteToken } from "./vote-token";
-import { rebuildPathInSource, discussionRef } from "$lib/doco-urls";
+import { locales } from "$paraglide/runtime";
+import { PROJECT_INDEX_PATH, rebuildPathInSource, discussionRef } from "$lib/doco-urls";
 
 // MCP tool definitions + implementations. The search family delegates to the
 // cacheable GET /api/search (one DTO, edge cache for repeats); fetch and
@@ -216,18 +217,39 @@ async function runSearch(
 }
 
 // Parses a doco/discussion id (path or full URL) into its parts. A trailing
-// `/discussions/{ref}` marks a discussion; otherwise the rest is the doco path.
-function parseResourceId(
+// `/discussions/{ref}` marks a discussion; a 2-segment `/{org}/{project}`
+// resolves the project-root `index` doco; otherwise the rest is the doco path.
+export function parseResourceId(
   id: string,
 ): { org: string; project: string; path: string; discussionRef: string | null } | null {
   let s = id.trim();
   // Accept a full URL from any host (dev localhost or the canonical domain) or a
-  // bare path; reduce to the path either way.
-  if (s.startsWith("http://") || s.startsWith("https://")) s = new URL(s).pathname;
+  // bare path; reduce full URLs to their pathname, and keep raw `#`/`?` intact
+  // inside doco/discussion path segments (MCP search/fetch emit unencoded paths).
+  if (s.startsWith("http://") || s.startsWith("https://")) {
+    try {
+      s = new URL(s).pathname;
+    } catch {
+      return null;
+    }
+  }
   if (s.startsWith("/")) s = s.slice(1);
   const parts = s.split("/").filter((p) => p.length > 0);
-  if (parts.length < 3) return null;
-  const [org, project, ...rest] = parts;
+  // Strip a leading Paraglide locale prefix (`/de/org/project`, `/DE/...`) so
+  // localized canonical URLs resolve to the same org/project/path coordinates.
+  if (parts.length > 0 && (locales as readonly string[]).includes(parts[0].toLowerCase())) {
+    parts.shift();
+  }
+  if (parts.length < 2) return null;
+  const [org, rawProject, ...rest] = parts;
+  if (rest.length === 0) {
+    // Project slugs never contain `#` or `?`, so strip a trailing anchor/query
+    // from copied bare project paths like `/de/acme/manual#install`.
+    const project = rawProject.split("#")[0].split("?")[0];
+    if (project.length === 0) return null;
+    return { org, project, path: PROJECT_INDEX_PATH, discussionRef: null };
+  }
+  const project = rawProject;
   // Discussion only when `discussions` is the second-to-last segment.
   if (rest.length >= 3 && rest[rest.length - 2] === "discussions") {
     return {

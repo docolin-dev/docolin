@@ -8,9 +8,9 @@
   import { onMount } from "svelte";
   import { afterNavigate, beforeNavigate } from "$app/navigation";
   import { page } from "$app/state";
-  import { baseLocale, deLocalizeUrl, localizeUrl, locales } from "$paraglide/runtime";
+  import { baseLocale, deLocalizeUrl } from "$paraglide/runtime";
   import { SITE_URL } from "$lib/site";
-  import { encodePathSegments } from "$lib/doco-urls";
+  import { PROJECT_INDEX_PATH, canonicalAlternateLinks, encodePathSegments } from "$lib/doco-urls";
   import { refreshSession } from "$lib/client/session.svelte";
   import { setupPagePrefetcher, type PagePrefetchController } from "$lib/client/prefetch";
   import { browser } from "$app/environment";
@@ -74,22 +74,17 @@
 
   // Build localized canonical URLs for each locale of the current path so
   // search engines can index every language variant of every page.
-  const altLinks = $derived.by(() => {
-    const dePath = deLocalizeUrl(page.url).pathname;
-    return locales.map((loc) => ({
-      loc,
-      href: localizeUrl(`${SITE_URL}${dePath}`, { locale: loc }).href,
-    }));
-  });
+  const altLinks = $derived(canonicalAlternateLinks(deLocalizeUrl(page.url).pathname));
 
   const canonical = $derived(`${SITE_URL}${page.url.pathname}`);
   const xDefault = $derived(altLinks.find((l) => l.loc === baseLocale)?.href ?? SITE_URL);
 
-  // The doco route sets its own <link rel="canonical"> pointing at the
-  // unversioned URL (so a pinned @version view consolidates onto the living
-  // doco). Suppress the layout's pathname-based canonical there so the page
-  // never ships two conflicting canonical tags. Other routes are canonical at
-  // their own pathname and rely on the layout tag.
+  // The doco route sets its own <link rel="canonical"> and hreflang alternates
+  // pointing at the canonical unversioned URL (so pinned @version views and
+  // /index aliases consolidate cleanly onto the canonical doco). Suppress the
+  // layout's pathname-based tags there so the page never ships conflicting
+  // signals. Other routes are canonical at their own pathname and rely on the
+  // layout tags.
   const routeSetsOwnCanonical = $derived(page.route.id === "/[org=org]/[project]/[...path]");
 
   // The social-card image, resolved centrally from the route so every page gets
@@ -102,7 +97,8 @@
     const id = page.route.id;
     const p = page.params;
     if (id === "/[org=org]/[project]/[...path]") {
-      return `/og/doco/${encodePathSegments(`${p.org ?? ""}/${p.project ?? ""}/${p.path ?? ""}`)}`;
+      const docoPath = p.path !== undefined && p.path.length > 0 ? p.path : PROJECT_INDEX_PATH;
+      return `/og/doco/${encodePathSegments(`${p.org ?? ""}/${p.project ?? ""}/${docoPath}`)}`;
     }
     if (id === "/[root=kind]/[...rest]") {
       const root = p.root ?? "";
@@ -126,11 +122,11 @@
 
   {#if !routeSetsOwnCanonical}
     <link rel="canonical" href={canonical} />
+    {#each altLinks as link (link.loc)}
+      <link rel="alternate" hreflang={link.loc} href={link.href} />
+    {/each}
+    <link rel="alternate" hreflang="x-default" href={xDefault} />
   {/if}
-  {#each altLinks as link (link.loc)}
-    <link rel="alternate" hreflang={link.loc} href={link.href} />
-  {/each}
-  <link rel="alternate" hreflang="x-default" href={xDefault} />
 
   <!-- Social card, site-wide. Individual pages still set their own og:title /
        og:description; the image is centralized here so there's exactly one. -->
