@@ -1,6 +1,6 @@
 ---
 title: How sync works
-description: docolin keeps a live mirror of your repo's docs. Pushes become new versions, deletions become tombstones instead of dead links, and bad frontmatter skips one file, not the sync.
+description: docolin keeps a live mirror of your repo's docs. Pushes become new versions, deletions become tombstones instead of dead links, and validation errors hold the sync until fixed.
 authors:
   - handle: imgajeed
   - name: Claude
@@ -57,4 +57,4 @@ Remove a doco from your repo and docolin does not 404 it. The doco becomes a **t
 
 ## When a file won't publish
 
-If a file's frontmatter is invalid, docolin skips that one file and records the reason on the project; the rest of the sync still lands. Fix the frontmatter, push again, and it joins the next sync.
+docolin validates every changed file before publishing any of them. If a file fails validation (for example, invalid frontmatter), the sync stops without writing partial changes and records the error on the project; your previously published docs stay live as they were. Fix the error, push again, and the whole batch lands on the next sync.
