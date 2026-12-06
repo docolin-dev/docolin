@@ -1,9 +1,11 @@
-# Default sidebar at the docs root. Each category folder
-# (concepts/, reading/, hosting/, authoring/, mcp/) has its own doco_sitemap.yaml
-# that overrides this for its own subtree; this is just the fallback that lists
-# the categories in the same fixed order. The root policy docos (privacy,
-# moderation-policy, licensing) opt out of a sidebar with `sitemap: []`.
+# Default sidebar at the docs root (used by index.md). Each category folder
+# (tutorial/, concepts/, reading/, hosting/, authoring/, mcp/) has its own
+# doco_sitemap.yaml that overrides this for its own subtree; this lists Home
+# and the categories in the same fixed order. The root policy docos (privacy,
+# terms, moderation-policy, licensing) opt out of a sidebar with `sitemap: []`.
 sitemap:
+  - title: Home
+    url: ./index.md
   - title: Tutorial
     url: ./tutorial/overview.md
   - title: Concepts

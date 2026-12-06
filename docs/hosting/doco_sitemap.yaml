@@ -1,6 +1,8 @@
 # Sidebar for the Hosting category. Fixed top-level order, identical across every
 # category; only Hosting is expanded here, the rest are swap links.
 sitemap:
+  - title: Home
+    url: ../index.md
   - title: Tutorial
     url: ../tutorial/overview.md
   - title: Concepts

@@ -2,6 +2,8 @@
 # across every category's sitemap; only the category you're in is expanded, the
 # others stay as leaf links that open their own sidebar when followed.
 sitemap:
+  - title: Home
+    url: ../index.md
   - title: Tutorial
     url: ../tutorial/overview.md
   - title: Concepts
