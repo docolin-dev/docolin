@@ -441,15 +441,11 @@ describe("VarsStore reactivity and reset", () => {
     expect(store.displayValue(host)).toBe("docs.example.com");
   });
 
-  it("wires InputsCard to store.displayValue with text number inputs and non-negative decimal inputmode", () => {
+  it("compiles InputsCard using store.displayValue without Object.hasOwn", () => {
     const source = readFileSync(INPUTS_CARD_PATH, "utf8");
     const compiled = compile(source, { filename: INPUTS_CARD_PATH, runes: true });
 
     expect(compiled.js.code).toContain("displayValue");
     expect(compiled.js.code).not.toContain("Object.hasOwn");
-    expect(source).toContain(
-      'decl.type === "number" && decl.min !== null && decl.min >= 0 ? "decimal" : undefined',
-    );
-    expect(source).not.toContain('"number" : "text"');
   });
 });

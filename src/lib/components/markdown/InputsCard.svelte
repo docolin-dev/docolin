@@ -17,6 +17,8 @@
   import { m } from "$paraglide/messages";
   import { SvelteSet } from "svelte/reactivity";
   import {
+    inputFieldMode,
+    inputFieldType,
     validateInputValue,
     type VarDeclaration,
     type InputDeclaration,
@@ -42,20 +44,6 @@
 
   const revealed = new SvelteSet<string>();
   let derivedOpen = $state(false);
-
-  // Number fields stay type="text" because Svelte's bind:value coerces
-  // type="number" to number | null, clashing with our string-typed store
-  // (wiping partial input like "-", "1.", "1e" and jumping the caret).
-  // inputmode="decimal" is restricted to non-negative bounds (min >= 0) since
-  // iOS's decimal pad omits the minus key; validateInputValue owns validation.
-  function fieldType(decl: InputDeclaration): string {
-    if (decl.secret) return revealed.has(decl.name) ? "text" : "password";
-    return "text";
-  }
-
-  function fieldInputMode(decl: InputDeclaration): "decimal" | undefined {
-    return decl.type === "number" && decl.min !== null && decl.min >= 0 ? "decimal" : undefined;
-  }
 
   const MESSAGES: Record<InputProblem, (decl: InputDeclaration) => string> = {
     number: () => m.doco_inputs_error_number(),
@@ -124,8 +112,8 @@
             <div class="relative flex-1">
               <Input
                 id={`doco-input-${decl.name}`}
-                type={fieldType(decl)}
-                inputmode={fieldInputMode(decl)}
+                type={inputFieldType(decl, revealed.has(decl.name))}
+                inputmode={inputFieldMode(decl)}
                 placeholder={decl.placeholder ?? undefined}
                 value={store.displayValue(decl)}
                 oninput={(event: Event & { currentTarget: EventTarget & HTMLInputElement }) => {

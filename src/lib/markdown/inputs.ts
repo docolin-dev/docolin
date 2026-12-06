@@ -259,6 +259,22 @@ export type InputProblem =
   | "select"
   | "boolean";
 
+/** HTML input `type` for a text-based declaration. Number fields stay
+ *  `type="text"` because Svelte 5's `bind:value` coerces `type="number"` to
+ *  `number | null`, clashing with string-typed store values (wiping partial
+ *  input like "-", "1.", "1e" and jumping the caret). */
+export function inputFieldType(decl: InputDeclaration, revealed: boolean): "text" | "password" {
+  if (decl.secret) return revealed ? "text" : "password";
+  return "text";
+}
+
+/** Mobile keyboard hint for a text-based declaration. Restricted to
+ *  non-negative number bounds (`min >= 0`) because iOS's decimal pad omits
+ *  the minus key; `validateInputValue` owns numeric validation. */
+export function inputFieldMode(decl: InputDeclaration): "decimal" | undefined {
+  return decl.type === "number" && decl.min !== null && decl.min >= 0 ? "decimal" : undefined;
+}
+
 function isAsciiDigits(text: string): boolean {
   if (text.length === 0) return false;
   for (const ch of text) {
