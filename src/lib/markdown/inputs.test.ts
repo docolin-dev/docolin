@@ -3,7 +3,9 @@ import {
   parseDeclarationLine,
   parseDeclarations,
   resolveVars,
+  validateInputValue,
   isValidVarName,
+  type InputDeclaration,
   type VarDeclaration,
 } from "./inputs.ts";
 import { evaluateExpression } from "./expr.ts";
@@ -148,6 +150,38 @@ describe("resolveVars", () => {
     const { tainted } = resolveVars(declarations, { n: "abc", site: "-bad.example" }, evaluate);
     expect(tainted.has("n")).toBe(true);
     expect(tainted.has("site")).toBe(true);
+    expect(resolveVars(declarations, { n: "   " }, evaluate).tainted.has("n")).toBe(true);
+  });
+
+  it("accepts a single locale decimal comma in number inputs and rejects thousands groupings or mixed separators", () => {
+    const declarations = decls([
+      "ratio: Ratio { type=number min=-10 max=10 }",
+      "doubled := ratio * 2",
+    ]);
+
+    const pos = resolveVars(declarations, { ratio: "1,5" }, evaluate);
+    expect(pos.tainted.size).toBe(0);
+    expect(pos.values.ratio).toBe(1.5);
+    expect(pos.values.doubled).toBe(3);
+
+    const neg = resolveVars(declarations, { ratio: "-1,5" }, evaluate);
+    expect(neg.tainted.size).toBe(0);
+    expect(neg.values.ratio).toBe(-1.5);
+
+    const small = resolveVars(declarations, { ratio: "0,125" }, evaluate);
+    expect(small.tainted.size).toBe(0);
+    expect(small.values.ratio).toBe(0.125);
+
+    const outOfBounds = resolveVars(declarations, { ratio: "10,5" }, evaluate);
+    expect(outOfBounds.tainted.has("ratio")).toBe(true);
+
+    const ratioDecl = declarations[0] as InputDeclaration;
+    for (const invalid of ["1,000", "4,096", "-12,345", "1,000,000", "1,2.3", ",", "-,"]) {
+      expect(validateInputValue(ratioDecl, invalid)).toBe("number");
+      expect(resolveVars(declarations, { ratio: invalid }, evaluate).tainted.has("ratio")).toBe(
+        true,
+      );
+    }
   });
 
   it("selects validate against options and booleans coerce to real booleans", () => {

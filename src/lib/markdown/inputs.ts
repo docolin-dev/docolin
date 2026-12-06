@@ -259,6 +259,42 @@ export type InputProblem =
   | "select"
   | "boolean";
 
+function isAsciiDigits(text: string): boolean {
+  if (text.length === 0) return false;
+  for (const ch of text) {
+    if (ch < "0" || ch > "9") return false;
+  }
+  return true;
+}
+
+/** True when a single-comma number matches an English thousands grouping
+ *  (e.g. "1,000", "4,096", "-12,345"): 1-3 digits starting with 1-9 before the
+ *  comma and exactly 3 digits after it. Unambiguous decimals like "0,125" or
+ *  "1,5" return false so locale decimal keypads keep working without silently
+ *  turning "4,096" into 4.096. */
+function looksLikeThousandsGroup(trimmed: string, comma: number): boolean {
+  const after = trimmed.slice(comma + 1);
+  if (after.length !== 3 || !isAsciiDigits(after)) return false;
+  let before = trimmed.slice(0, comma);
+  if (before.startsWith("+") || before.startsWith("-")) before = before.slice(1);
+  if (before.length < 1 || before.length > 3) return false;
+  return !before.startsWith("0") && isAsciiDigits(before);
+}
+
+/** Parses a numeric input string, accepting a single locale decimal comma
+ *  (e.g. "1,5" from a DE/FR decimal keypad) when no dot is present and it does
+ *  not look like an English thousands grouping. Returns NaN for empty or
+ *  whitespace-only text so validation and coercion stay aligned. */
+function parseNumericInput(raw: string): number {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return Number.NaN;
+  const comma = trimmed.indexOf(",");
+  if (comma === -1) return Number(trimmed);
+  if (trimmed.includes(".") || trimmed.includes(",", comma + 1)) return Number.NaN;
+  if (looksLikeThousandsGroup(trimmed, comma)) return Number.NaN;
+  return Number(trimmed.slice(0, comma) + "." + trimmed.slice(comma + 1));
+}
+
 /** Validates a filled input against its declared constraints, returning a
  *  problem code (the UI maps codes to localized messages) or null when fine.
  *  An empty value is never a problem here: unfilled is taint, not an error. */
@@ -266,7 +302,7 @@ export function validateInputValue(decl: InputDeclaration, raw: string): InputPr
   if (raw === "") return null;
   if (decl.maxlen !== null && raw.length > decl.maxlen) return "maxlen";
   if (decl.type === "number") {
-    const value = Number(raw);
+    const value = parseNumericInput(raw);
     if (!Number.isFinite(value)) return "number";
     if (decl.min !== null && value < decl.min) return "min";
     if (decl.max !== null && value > decl.max) return "max";
@@ -323,7 +359,7 @@ export interface ResolvedVars {
 /** Coerces an input's raw string by its declared type. Booleans become real
  *  booleans so ternaries read naturally ({{ tls ? "https" : "http" }}). */
 function coerceInput(decl: InputDeclaration, raw: string): ExprValue {
-  if (decl.type === "number") return Number(raw);
+  if (decl.type === "number") return parseNumericInput(raw);
   if (decl.type === "boolean") return raw === "true";
   return raw;
 }
