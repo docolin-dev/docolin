@@ -174,11 +174,25 @@ describe("resolveVars", () => {
     expect(small.tainted.size).toBe(0);
     expect(small.values.ratio).toBe(0.125);
 
+    const sci = resolveVars(declarations, { ratio: "1,5e-1" }, evaluate);
+    expect(sci.tainted.size).toBe(0);
+    expect(sci.values.ratio).toBe(0.15);
+
     const outOfBounds = resolveVars(declarations, { ratio: "10,5" }, evaluate);
     expect(outOfBounds.tainted.has("ratio")).toBe(true);
 
     const ratioDecl = declarations[0] as InputDeclaration;
-    for (const invalid of ["1,000", "4,096", "-12,345", "1,000,000", "1,2.3", ",", "-,"]) {
+    for (const invalid of [
+      "1,000",
+      "4,096",
+      "-12,345",
+      "1,000e3",
+      "1,000E-2",
+      "1,000,000",
+      "1,2.3",
+      ",",
+      "-,",
+    ]) {
       expect(validateInputValue(ratioDecl, invalid)).toBe("number");
       expect(resolveVars(declarations, { ratio: invalid }, evaluate).tainted.has("ratio")).toBe(
         true,

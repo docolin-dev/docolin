@@ -283,13 +283,16 @@ function isAsciiDigits(text: string): boolean {
   return true;
 }
 
-/** True when a single-comma number matches an English thousands grouping
- *  (e.g. "1,000", "4,096", "-12,345"): 1-3 digits starting with 1-9 before the
- *  comma and exactly 3 digits after it. Unambiguous decimals like "0,125" or
- *  "1,5" return false so locale decimal keypads keep working without silently
- *  turning "4,096" into 4.096. */
+/** True when a single-comma number's mantissa matches an English thousands
+ *  grouping (e.g. "1,000", "4,096", "-12,345", "1,000e3"): 1-3 digits starting
+ *  with 1-9 before the comma and exactly 3 digits after it before any exponent.
+ *  Unambiguous decimals like "0,125", "1,5", or "1,5e3" return false so locale
+ *  decimal keypads keep working without silently turning "4,096" into 4.096. */
 function looksLikeThousandsGroup(trimmed: string, comma: number): boolean {
-  const after = trimmed.slice(comma + 1);
+  const lowerE = trimmed.indexOf("e", comma + 1);
+  const upperE = trimmed.indexOf("E", comma + 1);
+  const expStart = lowerE !== -1 ? lowerE : upperE !== -1 ? upperE : trimmed.length;
+  const after = trimmed.slice(comma + 1, expStart);
   if (after.length !== 3 || !isAsciiDigits(after)) return false;
   let before = trimmed.slice(0, comma);
   if (before.startsWith("+") || before.startsWith("-")) before = before.slice(1);
