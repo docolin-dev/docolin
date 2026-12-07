@@ -1,5 +1,5 @@
 import { requireEnv } from "$lib/server/env";
-import { isTransientAuthError } from "$lib/server/auth-handle";
+import { isExpectedAuthError, isTransientAuthError } from "$lib/server/auth-handle";
 import {
   AuthKitCore,
   AuthService,
@@ -91,6 +91,10 @@ class DocolinAuthService extends AuthService<Request, Response> {
 
       return { auth };
     } catch (error) {
+      if (!isExpectedAuthError(error)) {
+        const errorName = error instanceof Error ? error.name : typeof error;
+        console.error("[auth] unexpected session validation error:", errorName);
+      }
       return {
         auth: { user: null },
         transientAuthFailure: isTransientAuthError(error),

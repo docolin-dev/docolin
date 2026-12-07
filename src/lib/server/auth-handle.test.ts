@@ -5,7 +5,12 @@ import {
   SESSION_HINT_MAX_AGE_SECONDS,
   readSessionHintCookie,
 } from "$lib/session-hint";
-import { createAuthHandle, isTransientAuthError, type AuthHandleDeps } from "./auth-handle";
+import {
+  createAuthHandle,
+  isExpectedAuthError,
+  isTransientAuthError,
+  type AuthHandleDeps,
+} from "./auth-handle";
 
 void mock.module("$env/dynamic/private", () => ({ env: {} }));
 
@@ -385,6 +390,80 @@ describe("createAuthHandle", () => {
     expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(res.headers.get("etag")).toBeNull();
     expect(res.headers.getSetCookie()).toHaveLength(2);
+  });
+
+  it("classifies expected auth errors separately from unexpected runtime errors", () => {
+    expect(isExpectedAuthError(new SessionEncryptionError("bad seal"))).toBe(true);
+    expect(isExpectedAuthError(new TokenRefreshError("invalid grant", { status: 400 }))).toBe(true);
+    expect(isExpectedAuthError(new URIError("URI malformed"))).toBe(true);
+    expect(isExpectedAuthError(new TypeError("unexpected bug"))).toBe(false);
+    expect(isExpectedAuthError(new Error("generic failure"))).toBe(false);
+    expect(isExpectedAuthError("raw string")).toBe(false);
+  });
+
+  it("preserves rotated session and paired hint cookies on 500 if findUserByWorkosId throws after refresh, and rethrows when unrefreshed", async () => {
+    const originalConsoleError = console.error;
+    const logged: unknown[][] = [];
+    console.error = (...args: unknown[]) => {
+      logged.push(args);
+    };
+
+    try {
+      const refreshedHandle = createAuthHandle({
+        authService: {
+          withAuth: () =>
+            Promise.resolve({
+              auth: { user: { id: "workos-1", email: "a@example.com" } } as App.Locals["auth"],
+              refreshedSessionData: "rotated-seal",
+            }),
+          saveSession: () =>
+            Promise.resolve({
+              headers: { "Set-Cookie": "wos-session=rotated-cookie; Path=/; HttpOnly; Secure" },
+            }),
+        },
+        findUserByWorkosId: () => Promise.reject(new Error("db connection timeout")),
+      });
+
+      const res = await refreshedHandle({
+        event: makeEvent("GET", "/api/session") as never,
+        resolve: () => Promise.resolve(new Response("should not run")),
+      });
+
+      expect(res.status).toBe(500);
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      const setCookies = res.headers.getSetCookie();
+      expect(setCookies.some((c) => c.startsWith("wos-session=rotated-cookie"))).toBe(true);
+      const hintCookie = setCookies.find((c) => c.startsWith(`${SESSION_HINT_COOKIE}=`));
+      expect(hintCookie).toBeDefined();
+      const mintedToken = readSessionHintCookie(hintCookie?.split(";")[0]);
+      expect(mintedToken).not.toBeNull();
+      expect(res.headers.get("x-session-hint")).toBe(mintedToken);
+      expect(logged).toEqual([["[auth] user lookup failed after session refresh:", "Error"]]);
+
+      const unrefreshedHandle = createAuthHandle({
+        authService: {
+          withAuth: () =>
+            Promise.resolve({
+              auth: { user: { id: "workos-1", email: "a@example.com" } } as App.Locals["auth"],
+            }),
+          saveSession: () => Promise.resolve({}),
+        },
+        findUserByWorkosId: () => Promise.reject(new Error("db connection timeout")),
+      });
+
+      let threw = false;
+      try {
+        await unrefreshedHandle({
+          event: makeEvent("GET", "/api/session") as never,
+          resolve: () => Promise.resolve(new Response("should not run")),
+        });
+      } catch (err) {
+        threw = err instanceof Error && err.message === "db connection timeout";
+      }
+      expect(threw).toBe(true);
+    } finally {
+      console.error = originalConsoleError;
+    }
   });
 });
 

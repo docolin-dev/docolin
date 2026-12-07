@@ -66,10 +66,21 @@ export function isTrackingParam(key: string): boolean {
 
 function decodePathnameSafely(pathname: string): string | null {
   try {
-    return pathname
-      .split(/(%25)/i)
-      .map((part) => (/^%25$/i.test(part) ? part : decodeURI(part)))
-      .join("");
+    let result = "";
+    let cursor = 0;
+    while (cursor < pathname.length) {
+      const idx = pathname.indexOf("%25", cursor);
+      if (idx === -1) {
+        result += decodeURI(pathname.slice(cursor));
+        break;
+      }
+      if (idx > cursor) {
+        result += decodeURI(pathname.slice(cursor, idx));
+      }
+      result += "%25";
+      cursor = idx + 3;
+    }
+    return result;
   } catch {
     return null;
   }

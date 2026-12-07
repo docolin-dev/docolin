@@ -13,7 +13,18 @@ export const VISIBILITY_REFRESH_THROTTLE_MS = 5 * 60 * 1000;
 export const ERROR_REFRESH_BACKOFF_MS = 30 * 1000;
 export const DASHBOARD_TRANSIENT_SUPPRESS_MS = 10 * 1000;
 
-const SESSION_HINT_TOKEN_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const SESSION_HINT_MIN_LENGTH = 8;
+const SESSION_HINT_MAX_LENGTH = 64;
+
+function isSessionHintTokenChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 45 ||
+    code === 95
+  );
+}
 
 /** Reads an exact cookie value from a `Cookie` header or `document.cookie`. */
 export function readCookieValue(
@@ -34,7 +45,14 @@ export function readCookieValue(
 }
 
 export function isValidSessionHintValue(value: string | null | undefined): value is string {
-  return typeof value === "string" && SESSION_HINT_TOKEN_RE.test(value);
+  if (typeof value !== "string") return false;
+  if (value.length < SESSION_HINT_MIN_LENGTH || value.length > SESSION_HINT_MAX_LENGTH) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    if (!isSessionHintTokenChar(value.charCodeAt(i))) return false;
+  }
+  return true;
 }
 
 export function generateSessionHintValue(): string {
@@ -385,6 +403,15 @@ export function createSessionRefreshController<
               return;
             }
             if (!res.ok) {
+              const latestHint = readSessionHintCookie(deps.readCookies());
+              if (latestHint === null) {
+                clearLocalSession();
+                return;
+              }
+              if (latestHint !== sentHint && hintRetries < 1) {
+                hintRetries += 1;
+                continue;
+              }
               // Wipe local auth state on non-OK responses while applying a
               // short backoff for the same hint so sustained 5xx outages do
               // not hammer the Worker and DB on every tab switch, yet a
@@ -416,10 +443,33 @@ export function createSessionRefreshController<
               await awaitSupersedingIfAny();
               return;
             }
-            deps.setState({
-              ...deps.getState(),
-              loaded: true,
-            });
+            const latestHint = readSessionHintCookie(deps.readCookies());
+            if (latestHint === null) {
+              clearLocalSession();
+              return;
+            }
+            if (latestHint !== sentHint && hintRetries < 1) {
+              hintRetries += 1;
+              continue;
+            }
+            const prev = deps.getState();
+            if (prev.value.auth !== null && prev.verifiedHint !== latestHint) {
+              deps.setState({
+                value: deps.empty,
+                loaded: true,
+                serverVerified: false,
+                verifiedHint: null,
+                verifiedAt: null,
+              });
+            } else {
+              deps.setState({
+                ...prev,
+                loaded: true,
+              });
+            }
+            lastFetchedAt = null;
+            lastFetchedHint = sentHint;
+            errorBackoffUntil = sentHint !== null ? now() + ERROR_REFRESH_BACKOFF_MS : null;
             return;
           }
           if (seq !== requestSeq) {
@@ -448,9 +498,13 @@ export function createSessionRefreshController<
             return;
           }
 
-          if (outcome.cookieAction === "mint" && !didHintlessRecheck && consumeHintlessRecheck()) {
-            didHintlessRecheck = true;
-            continue;
+          if (outcome.cookieAction === "mint" && consumeHintlessRecheck()) {
+            if (!didHintlessRecheck) {
+              didHintlessRecheck = true;
+              continue;
+            }
+            clearLocalSession();
+            return;
           }
 
           let nextLastFetchedHint = outcome.nextLastFetchedHint;

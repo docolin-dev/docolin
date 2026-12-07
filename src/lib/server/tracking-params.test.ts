@@ -108,7 +108,7 @@ describe("shouldSkipTrackingStrip", () => {
     }
   });
 
-  it("does not skip normal pages or org slugs that share a word prefix", () => {
+  it("does not skip normal pages, double-encoded %25 paths, or org slugs that share a word prefix", () => {
     for (const path of [
       "/",
       "/de",
@@ -119,6 +119,8 @@ describe("shouldSkipTrackingStrip", () => {
       "/signinfo/project/intro",
       "/rawdata/project/intro",
       "/verifyme/project/intro",
+      "/%2572aw/docolin/docolin/index",
+      "/docolin/%252fdocs",
     ]) {
       expect(shouldSkipTrackingStrip(path, LOCALES)).toBe(false);
     }

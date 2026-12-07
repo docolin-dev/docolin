@@ -94,12 +94,21 @@ describe("session-hint cookie parsing", () => {
     expect(readCookieValue(`a=1; ${SESSION_HINT_COOKIE}=0`, SESSION_HINT_COOKIE)).toBe("0");
   });
 
-  it("generates distinct valid opaque tokens", () => {
+  it("generates distinct valid opaque tokens and enforces token length and charset bounds", () => {
     const first = generateSessionHintValue();
     const second = generateSessionHintValue();
     expect(isValidSessionHintValue(first)).toBe(true);
     expect(isValidSessionHintValue(second)).toBe(true);
     expect(first).not.toBe(second);
+    expect(isValidSessionHintValue("1234567")).toBe(false);
+    expect(isValidSessionHintValue("12345678")).toBe(true);
+    expect(isValidSessionHintValue("A".repeat(64))).toBe(true);
+    expect(isValidSessionHintValue("A".repeat(65))).toBe(false);
+    expect(isValidSessionHintValue("Az09_-Az")).toBe(true);
+    expect(isValidSessionHintValue("abc defg")).toBe(false);
+    expect(isValidSessionHintValue("abc;defg")).toBe(false);
+    expect(isValidSessionHintValue("abc.defg")).toBe(false);
+    expect(isValidSessionHintValue("abc/defg")).toBe(false);
     expect(isValidSessionHintValue("bad; Path=/")).toBe(false);
   });
 });
@@ -911,6 +920,162 @@ describe("createSessionRefreshController concurrency", () => {
       serverVerified: true,
       verifiedHint: HINT_MINTED,
     });
+  });
+
+  it("applies 30s backoff on rejected fetchSession, preserves same-hint state, and clears stale identity on account switch", async () => {
+    let state = emptySnapshot(false);
+    const jar = createCookieJar(`${SESSION_HINT_COOKIE}=${HINT_A}`);
+    let fetchCount = 0;
+    let clock = 20_000;
+
+    const refresh = createSessionRefreshController<FakeSession>({
+      empty: EMPTY_SESSION,
+      getState: () => state,
+      setState: (next) => {
+        state = next;
+      },
+      readCookies: jar.read,
+      writeCookie: jar.write,
+      isSecure: () => true,
+      now: () => clock,
+      fetchSession: () => {
+        fetchCount += 1;
+        if (fetchCount === 1) {
+          return Promise.resolve(
+            jsonResponse({ auth: { email: "a@example.com" }, dbUser: { handle: "alice" } }),
+          );
+        }
+        if (fetchCount === 2 || fetchCount === 4) {
+          return Promise.reject(new TypeError("network offline"));
+        }
+        return Promise.resolve(
+          jsonResponse({ auth: { email: "a@example.com" }, dbUser: { handle: "alice" } }),
+        );
+      },
+    });
+
+    await refresh();
+    expect(fetchCount).toBe(1);
+    expect(state.value.auth?.email).toBe("a@example.com");
+
+    // Network failure on a visibility refresh for the SAME hint preserves Account A
+    // while applying the 30-second error backoff so rapid tab switches do not spam.
+    clock += VISIBILITY_REFRESH_THROTTLE_MS;
+    await refresh({ minIntervalMs: VISIBILITY_REFRESH_THROTTLE_MS });
+    expect(fetchCount).toBe(2);
+    expect(state.value.auth?.email).toBe("a@example.com");
+    expect(state.loaded).toBe(true);
+
+    clock += 1_000;
+    await refresh({ minIntervalMs: VISIBILITY_REFRESH_THROTTLE_MS });
+    expect(fetchCount).toBe(2);
+
+    // After 30s, visibilitychange retries and succeeds.
+    clock = 20_000 + VISIBILITY_REFRESH_THROTTLE_MS + ERROR_REFRESH_BACKOFF_MS;
+    await refresh({ minIntervalMs: VISIBILITY_REFRESH_THROTTLE_MS });
+    expect(fetchCount).toBe(3);
+    expect(state.value.auth?.email).toBe("a@example.com");
+
+    // Another tab switches to Account B, then fetchSession rejects: must NOT keep
+    // Account A's snapshot visible under Account B's cookie.
+    jar.setRaw(`${SESSION_HINT_COOKIE}=${HINT_B}`);
+    clock += 1_000;
+    await refresh({ minIntervalMs: VISIBILITY_REFRESH_THROTTLE_MS });
+    expect(fetchCount).toBe(4);
+    expect(state).toEqual(emptySnapshot(true));
+  });
+
+  it("retries once on non-OK response when another tab switched accounts mid-flight", async () => {
+    let state = emptySnapshot(false);
+    const jar = createCookieJar(`${SESSION_HINT_COOKIE}=${HINT_A}`);
+    const firstFetch = deferred<Response>();
+    let fetchCount = 0;
+
+    const refresh = createSessionRefreshController<FakeSession>({
+      empty: EMPTY_SESSION,
+      getState: () => state,
+      setState: (next) => {
+        state = next;
+      },
+      readCookies: jar.read,
+      writeCookie: jar.write,
+      isSecure: () => true,
+      fetchSession: () => {
+        fetchCount += 1;
+        if (fetchCount === 1) return firstFetch.promise;
+        return Promise.resolve(
+          jsonResponse({ auth: { email: "b@example.com" }, dbUser: { handle: "bob" } }),
+        );
+      },
+    });
+
+    const promise = refresh({ force: true });
+    expect(fetchCount).toBe(1);
+
+    // Another tab switches to Account B before Account A's request returns 500.
+    jar.setRaw(`${SESSION_HINT_COOKIE}=${HINT_B}`);
+    firstFetch.resolve(new Response("transient error", { status: 500 }));
+    await promise;
+
+    expect(fetchCount).toBe(2);
+    expect(state).toMatchObject({
+      value: { auth: { email: "b@example.com" }, dbUser: { handle: "bob" } },
+      loaded: true,
+      serverVerified: true,
+      verifiedHint: HINT_B,
+    });
+  });
+
+  it("clears local state instead of minting when a second hintless recheck arrives during retry", async () => {
+    let state = emptySnapshot(true);
+    const jar = createCookieJar("");
+    const firstFetch = deferred<Response>();
+    const secondFetch = deferred<Response>();
+    let fetchCount = 0;
+
+    const refresh = createSessionRefreshController<FakeSession>({
+      empty: EMPTY_SESSION,
+      getState: () => state,
+      setState: (next) => {
+        state = next;
+      },
+      readCookies: jar.read,
+      writeCookie: jar.write,
+      isSecure: () => true,
+      fetchSession: () => {
+        fetchCount += 1;
+        return fetchCount === 1 ? firstFetch.promise : secondFetch.promise;
+      },
+      generateHint: () => HINT_MINTED,
+    });
+
+    const forcedPromise = refresh({ force: true });
+    expect(fetchCount).toBe(1);
+
+    // First visibilitychange during attempt 1 triggers a single recheck retry.
+    const vis1 = refresh({ minIntervalMs: VISIBILITY_REFRESH_THROTTLE_MS });
+    expect(vis1).toBe(forcedPromise);
+
+    firstFetch.resolve(
+      jsonResponse({ auth: { email: "a@example.com" }, dbUser: { handle: "alice" } }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchCount).toBe(2);
+
+    // Second visibilitychange during attempt 2 signals another potential signout.
+    const vis2 = refresh({ minIntervalMs: VISIBILITY_REFRESH_THROTTLE_MS });
+    expect(vis2).toBe(forcedPromise);
+
+    secondFetch.resolve(
+      jsonResponse({ auth: { email: "a@example.com" }, dbUser: { handle: "alice" } }),
+    );
+    await forcedPromise;
+
+    expect(fetchCount).toBe(2);
+    expect(state).toEqual(emptySnapshot(true));
+    expect(readSessionHintCookie(jar.read())).toBeNull();
+    expect(jar.writes).toEqual([]);
   });
 });
 
