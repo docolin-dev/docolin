@@ -108,7 +108,7 @@
             // navbar's session store was hydrated before onboarding and
             // would keep showing "finish setup". Refresh it alongside the
             // navigation so the account menu lands already up to date.
-            if (result.type === "redirect") void refreshSession();
+            if (result.type === "redirect") void refreshSession({ force: true });
             void update().finally(() => {
               submitting = false;
             });

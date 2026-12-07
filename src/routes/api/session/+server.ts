@@ -9,6 +9,11 @@ import { inboxMessages } from "$lib/server/db/schema";
 // be edge-cached without baking any reader's identity into the response.
 // `private, no-store` keeps this response off shared caches and out of the
 // browser cache so signout / signin reflect immediately on next fetch.
+//
+// This endpoint intentionally does not emit `Set-Cookie` for
+// `docolin_session_hint`: a late response from an older tab could otherwise
+// race with a newer tab's `/callback` login and overwrite or erase its hint.
+// Missing and stale hints are reconciled client-side against `document.cookie`.
 
 export interface SessionPayload {
   auth: { email: string } | null;
@@ -18,10 +23,16 @@ export interface SessionPayload {
     isPlatformAdmin: boolean;
   } | null;
   inboxUnreadCount: number;
+  /** True when the server confirmed no recoverable WorkOS session exists
+   *  (signed out, corrupt/rotated cookie, or permanently rejected refresh
+   *  token), authorizing the client to clear a stale `docolin_session_hint`.
+   *  False on a transient WorkOS refresh outage so recoverable sessions keep
+   *  their hint and retry after the throttle window or on the next load. */
+  clearHint?: boolean;
 }
 
-export const GET: RequestHandler = async ({ locals, setHeaders }) => {
-  setHeaders({ "cache-control": "private, no-store" });
+export const GET: RequestHandler = async ({ locals }) => {
+  const headers = new Headers({ "cache-control": "private, no-store" });
 
   let inboxUnreadCount = 0;
   if (locals.dbUser) {
@@ -48,6 +59,7 @@ export const GET: RequestHandler = async ({ locals, setHeaders }) => {
         }
       : null,
     inboxUnreadCount,
+    clearHint: !locals.auth.user && !locals.transientAuthFailure,
   };
-  return json(payload);
+  return json(payload, { headers });
 };

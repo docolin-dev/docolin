@@ -1,11 +1,20 @@
 import { requireEnv } from "$lib/server/env";
+import { isTransientAuthError } from "$lib/server/auth-handle";
 import {
+  AuthKitCore,
+  AuthService,
   CookieSessionStorage,
-  configure,
-  createAuthService,
-  type AuthService,
   OAuthStateMismatchError,
   PKCECookieMissingError,
+  configure,
+  getConfigurationProvider,
+  getWorkOS,
+  sessionEncryption,
+  type AuthKitConfig,
+  type AuthResult,
+  type CustomClaims,
+  type SessionEncryption,
+  type WorkOS,
 } from "@workos/authkit-session";
 
 class SvelteKitCookieStorage extends CookieSessionStorage<Request, Response> {
@@ -24,20 +33,86 @@ class SvelteKitCookieStorage extends CookieSessionStorage<Request, Response> {
   }
 }
 
+class DocolinAuthService extends AuthService<Request, Response> {
+  private readonly sessionStorage: SvelteKitCookieStorage;
+  private readonly authCore: AuthKitCore;
+
+  constructor(
+    config: AuthKitConfig,
+    storage: SvelteKitCookieStorage,
+    client: WorkOS,
+    encryption: SessionEncryption,
+  ) {
+    super(config, storage, client, encryption);
+    this.sessionStorage = storage;
+    this.authCore = new AuthKitCore(config, client, encryption);
+  }
+
+  // Mirrors AuthService.withAuth while distinguishing transient WorkOS
+  // refresh outages (5xx, 408, 429, network) from permanent failures (corrupt
+  // or rotated cookie password, 4xx invalid_grant/revoked refresh token) so
+  // /api/session clears dead hints immediately while preserving recoverable ones.
+  override async withAuth<TCustomClaims = CustomClaims>(
+    request: Request,
+  ): Promise<{
+    auth: AuthResult<TCustomClaims>;
+    refreshedSessionData?: string;
+    transientAuthFailure?: boolean;
+  }> {
+    try {
+      const encryptedSession = await this.sessionStorage.getSession(request);
+      if (!encryptedSession) {
+        return { auth: { user: null } };
+      }
+
+      const { claims, session, refreshed } = await this.authCore.validateAndRefresh<TCustomClaims>(
+        await this.authCore.decryptSession(encryptedSession),
+      );
+
+      const auth: AuthResult<TCustomClaims> = {
+        refreshToken: session.refreshToken,
+        user: session.user,
+        claims,
+        impersonator: session.impersonator,
+        accessToken: session.accessToken,
+        sessionId: claims.sid,
+        organizationId: claims.org_id,
+        role: claims.role,
+        roles: claims.roles,
+        permissions: claims.permissions,
+        entitlements: claims.entitlements,
+        featureFlags: claims.feature_flags,
+      };
+
+      if (refreshed) {
+        const refreshedSessionData = await this.authCore.encryptSession(session);
+        return { auth, refreshedSessionData };
+      }
+
+      return { auth };
+    } catch (error) {
+      return {
+        auth: { user: null },
+        transientAuthFailure: isTransientAuthError(error),
+      };
+    }
+  }
+}
+
 // Lazily configured so the WORKOS_* secrets are read at request time (runtime
 // env), not at module load: on Cloudflare the platform env is only available
 // during a request. configure() runs once per isolate on first use, before the
 // service is created.
-function createService(): AuthService<Request, Response> {
+function createService(): DocolinAuthService {
   configure({
     clientId: requireEnv("WORKOS_CLIENT_ID"),
     apiKey: requireEnv("WORKOS_API_KEY"),
     redirectUri: requireEnv("WORKOS_REDIRECT_URI"),
     cookiePassword: requireEnv("WORKOS_COOKIE_PASSWORD"),
   });
-  return createAuthService<Request, Response>({
-    sessionStorageFactory: (config) => new SvelteKitCookieStorage(config),
-  });
+  const config = getConfigurationProvider().getConfig();
+  const storage = new SvelteKitCookieStorage(config);
+  return new DocolinAuthService(config, storage, getWorkOS(), sessionEncryption);
 }
 
 let instance: ReturnType<typeof createService> | null = null;
