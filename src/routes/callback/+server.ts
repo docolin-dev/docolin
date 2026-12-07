@@ -2,6 +2,11 @@ import type { RequestHandler } from "./$types";
 import { authService, OAuthStateMismatchError, PKCECookieMissingError } from "$lib/server/auth";
 import { findUserByWorkosId } from "$lib/server/users";
 import { safeReturnPathname } from "$lib/return-to";
+import {
+  generateSessionHintValue,
+  isSecureCookieContext,
+  serializeSessionHintSetCookie,
+} from "$lib/session-hint";
 
 export const GET: RequestHandler = async ({ request, url }) => {
   const code = url.searchParams.get("code");
@@ -42,6 +47,10 @@ export const GET: RequestHandler = async ({ request, url }) => {
         response.headers.append("Set-Cookie", value);
       }
     }
+    response.headers.append(
+      "Set-Cookie",
+      serializeSessionHintSetCookie(isSecureCookieContext(url), generateSessionHintValue()),
+    );
 
     return response;
   } catch (err) {

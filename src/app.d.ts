@@ -14,6 +14,10 @@ declare global {
       // completed onboarding (no row in our users table yet).
       dbUser: DbUser | null;
       personalOrg: DbOrg | null;
+      // True only when a WorkOS session cookie was present and refresh failed
+      // transiently (5xx, 408, 429, or network error), so /api/session keeps
+      // docolin_session_hint intact for recovery instead of clearing it.
+      transientAuthFailure?: boolean;
     }
     // Per-user state (auth, dbUser, inbox count) is intentionally NOT in
     // PageData: it would force every page that includes the navbar to be

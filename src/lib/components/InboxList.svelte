@@ -173,7 +173,7 @@
               return ({ result }) => {
                 if (result.type === "success") {
                   onActioned(msg.id);
-                  void refreshSession();
+                  void refreshSession({ force: true });
                 }
               };
             }}

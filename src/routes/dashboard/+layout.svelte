@@ -4,7 +4,8 @@
   import { page } from "$app/state";
   import { m } from "$paraglide/messages";
   import DashboardNavbar from "$lib/components/DashboardNavbar.svelte";
-  import { session } from "$lib/client/session.svelte";
+  import { refreshSession, session } from "$lib/client/session.svelte";
+  import { readSessionHintCookie, shouldDashboardForceVerifySession } from "$lib/session-hint";
   import { localizeHref } from "$paraglide/runtime";
   import Building2 from "@lucide/svelte/icons/building-2";
   import Plug from "@lucide/svelte/icons/plug";
@@ -17,18 +18,44 @@
   // separately). Brief loading flash for anonymous visitors before the goto
   // bounces them, traded for cache savings on every signed-in visit.
   //
+  // When the client store resolved unauthenticated without hitting /api/session
+  // (e.g. a signed-in user whose hint cookie is absent or expired), run one
+  // forced check before redirecting to /signin so valid sessions self-heal.
   // Bounce uses replaceState so the back button skips the unauthed shell
   // instead of trapping the user in a redirect loop.
+  let verifyingAuth = $state(false);
+  let attemptedVerify = $state(false);
+
   $effect(() => {
-    if (!session.loaded) return;
-    const returnTo = encodeURIComponent(page.url.pathname);
-    if (!session.value.auth) {
-      void goto(localizeHref(`/signin?returnTo=${returnTo}`), { replaceState: true });
+    if (!session.loaded || verifyingAuth) return;
+    if (session.value.auth) {
+      attemptedVerify = false;
+      if (!session.value.dbUser) {
+        const returnTo = encodeURIComponent(page.url.pathname);
+        void goto(localizeHref(`/onboarding?returnTo=${returnTo}`), { replaceState: true });
+      }
       return;
     }
-    if (!session.value.dbUser) {
-      void goto(localizeHref(`/onboarding?returnTo=${returnTo}`), { replaceState: true });
+    if (
+      shouldDashboardForceVerifySession({
+        serverVerified: session.serverVerified,
+        currentHint: readSessionHintCookie(document.cookie),
+        verifiedHint: session.verifiedHint,
+        verifiedAt: session.verifiedAt,
+        clearHint: session.value.clearHint,
+        now: Date.now(),
+        attemptedVerify,
+      })
+    ) {
+      verifyingAuth = true;
+      attemptedVerify = true;
+      void refreshSession({ force: true }).finally(() => {
+        verifyingAuth = false;
+      });
+      return;
     }
+    const returnTo = encodeURIComponent(page.url.pathname);
+    void goto(localizeHref(`/signin?returnTo=${returnTo}`), { replaceState: true });
   });
 
   // Category rail. Inbox and admin are self-contained areas with their own

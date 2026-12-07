@@ -3,8 +3,12 @@ import { sequence } from "@sveltejs/kit/hooks";
 import { authService } from "$lib/server/auth";
 import { createAuthHandle } from "$lib/server/auth-handle";
 import { createRequestDb, runWithDb } from "$lib/server/db";
+import { createTrackingParamsHandle } from "$lib/server/tracking-params";
 import { findUserByWorkosId } from "$lib/server/users";
+import { locales } from "$paraglide/runtime";
 import { paraglideMiddleware } from "$paraglide/server";
+
+const trackingParamsHandle = createTrackingParamsHandle(locales);
 
 // Paraglide reads the locale from the URL (default URL pattern: /de/* for DE,
 // root for EN) and sets it in async-local storage for SSR so message functions
@@ -32,4 +36,4 @@ const dbHandle: Handle = ({ event, resolve }) => {
   return runWithDb(db, () => resolve(event));
 };
 
-export const handle = sequence(paraglideHandle, dbHandle, authHandle);
+export const handle = sequence(trackingParamsHandle, paraglideHandle, dbHandle, authHandle);

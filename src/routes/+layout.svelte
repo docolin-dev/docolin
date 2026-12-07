@@ -12,6 +12,7 @@
   import { SITE_URL } from "$lib/site";
   import { PROJECT_INDEX_PATH, canonicalAlternateLinks, encodePathSegments } from "$lib/doco-urls";
   import { refreshSession } from "$lib/client/session.svelte";
+  import { VISIBILITY_REFRESH_THROTTLE_MS } from "$lib/session-hint";
   import { setupPagePrefetcher, type PagePrefetchController } from "$lib/client/prefetch";
   import { browser } from "$app/environment";
   // ?url asks Vite for the asset's final hashed URL string. The latin range
@@ -41,13 +42,15 @@
   });
 
   // Session lives client-side so public HTML can be edge-cached without
-  // baking a reader's identity into the response. Kick off the first fetch
-  // on mount; refetch when the tab regains visibility so a signin / signout
-  // in another tab propagates without a full reload.
+  // baking a reader's identity into the response. Kick off the first check on
+  // mount (skipped locally when anonymous); on tab focus, throttle signed-in
+  // refetches while still picking up cross-tab signin / signout immediately.
   onMount(() => {
     void refreshSession();
     const onVisibility = (): void => {
-      if (document.visibilityState === "visible") void refreshSession();
+      if (document.visibilityState === "visible") {
+        void refreshSession({ minIntervalMs: VISIBILITY_REFRESH_THROTTLE_MS });
+      }
     };
     document.addEventListener("visibilitychange", onVisibility);
     // Wire every client-side markdown widget (copy buttons, line select, tabs,
