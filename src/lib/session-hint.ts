@@ -382,7 +382,6 @@ export function createSessionRefreshController<
 
       try {
         let hintRetries = 0;
-        let didHintlessRecheck = false;
         for (;;) {
           if (seq !== requestSeq) {
             await awaitSupersedingIfAny();
@@ -499,12 +498,7 @@ export function createSessionRefreshController<
           }
 
           if (outcome.cookieAction === "mint" && consumeHintlessRecheck()) {
-            if (!didHintlessRecheck) {
-              didHintlessRecheck = true;
-              continue;
-            }
-            clearLocalSession();
-            return;
+            continue;
           }
 
           let nextLastFetchedHint = outcome.nextLastFetchedHint;
