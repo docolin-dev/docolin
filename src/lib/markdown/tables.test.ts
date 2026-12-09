@@ -2,10 +2,14 @@ import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import { createMarkdownRenderer } from "./render/index.ts";
 
 const toastErrors: string[] = [];
+const toastSuccesses: string[] = [];
 void mock.module("svelte-sonner", () => ({
   toast: {
     error(message: string): void {
       toastErrors.push(message);
+    },
+    success(message: string): void {
+      toastSuccesses.push(message);
     },
   },
 }));
@@ -22,6 +26,7 @@ interface JsdomModule {
 
 const { JSDOM } = (await import(JSDOM_SPECIFIER)) as JsdomModule;
 const { enhanceTables, setupTables } = await import("./tables.ts");
+const { setupInlineCopy } = await import("./inline-copy.ts");
 
 const render = createMarkdownRenderer(() => Promise.resolve({ type: "root", children: [] }));
 
@@ -826,5 +831,86 @@ describe("tables client controller", () => {
     expect(frame.contains(document.activeElement)).toBe(false);
     row1Btn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
     expect(document.activeElement === row1Btn).toBe(true);
+  });
+
+  it("round-trips videos, YouTube facades, titled empty self-links, and adjacent emphasis spans", async () => {
+    const source = [
+      "| Video | YouTube | TitledSelf | AdjacentEmphasis |",
+      "| - | - | - | - |",
+      '| ![Demo](/demo.mp4) | ![Talk](https://youtu.be/dQw4w9WgXcQ) | [this page](<> "tooltip") [www.example.test](<> "two words") | *one*_two_ **a**__b__ |',
+    ].join("\n");
+    const html = await render(source + "\n");
+    const body = installDom(html);
+    const frame = body.querySelector<HTMLElement>(".doco-table-frame");
+    if (frame === null) throw new Error("missing frame");
+    markVisible(frame, true);
+
+    teardown = setupTables();
+    enhanceTables(body);
+
+    frame.querySelector<HTMLButtonElement>("[data-table-copy]")?.click();
+    await flushMicrotasks();
+    expect(copiedTexts).toHaveLength(1);
+    const copiedMd = copiedTexts[0];
+
+    expect(copiedMd).toContain("![Demo](/demo.mp4)");
+    expect(copiedMd).toContain("![Talk](https://youtu.be/dQw4w9WgXcQ)");
+    expect(copiedMd).toContain('[this page](<> "tooltip")');
+    expect(copiedMd).toContain('[www.example.test](<> "two words")');
+    expect(copiedMd).toContain("*onetwo*");
+    expect(copiedMd).toContain("**ab**");
+
+    const reparsed = await render(copiedMd + "\n");
+    expect(reparsed).toContain('<video src="/demo.mp4"');
+    expect(reparsed).toContain('aria-label="Demo"');
+    expect(reparsed).toContain('data-yt-id="dQw4w9WgXcQ"');
+    expect(reparsed).toContain('aria-label="Play the YouTube video: Talk"');
+    expect(reparsed).toContain(
+      '<a href="" title="tooltip" target="_blank" rel="noopener noreferrer">this page</a>',
+    );
+    expect(reparsed).toContain(
+      '<a href="" title="two words" target="_blank" rel="noopener noreferrer">www.example.test</a>',
+    );
+    expect(reparsed).toContain("<em>onetwo</em>");
+    expect(reparsed).toContain("<strong>ab</strong>");
+  });
+
+  it("owns Enter and Space on copyable inline code inside a selecting table even when setupInlineCopy runs first", async () => {
+    const html = await render("| Cmd | Status |\n| - | - |\n| `bun test`{.copy} | ok |\n");
+    const body = installDom(html);
+    const frame = body.querySelector<HTMLElement>(".doco-table-frame");
+    if (frame === null) throw new Error("missing frame");
+    markVisible(frame, true);
+
+    const teardownInline = setupInlineCopy();
+    const teardownTables = setupTables();
+    teardown = () => {
+      teardownTables();
+      teardownInline();
+    };
+    enhanceTables(body);
+
+    frame.querySelector<HTMLButtonElement>("[data-table-select]")?.click();
+    const code = frame.querySelector<HTMLElement>("code.doco-copy");
+    const cell = code?.closest<HTMLTableCellElement>("td") ?? null;
+    if (code === null || cell === null) throw new Error("missing copyable code cell");
+
+    toastSuccesses.length = 0;
+    code.focus();
+    code.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+    await flushMicrotasks();
+
+    expect(cell.hasAttribute("data-selected")).toBe(true);
+    expect(copiedTexts).toHaveLength(0);
+    expect(toastSuccesses).toHaveLength(0);
+
+    code.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+    await flushMicrotasks();
+
+    expect(cell.hasAttribute("data-selected")).toBe(false);
+    expect(copiedTexts).toHaveLength(0);
+    expect(toastSuccesses).toHaveLength(0);
   });
 });

@@ -292,6 +292,21 @@ function wrapInlineMarker(inner: string, marker: string): string {
   return `${lead}${marker}${trimmed}${marker}${trail}`;
 }
 
+function inlineStyleMarker(node: Node): string | null {
+  if (node.nodeType !== Node.ELEMENT_NODE) return null;
+  const tag = (node as Element).tagName;
+  if (tag === "STRONG" || tag === "B") return "**";
+  if (tag === "EM" || tag === "I") return "*";
+  if (tag === "DEL" || tag === "S") return "~~";
+  return null;
+}
+
+function readYoutubeAlt(el: Element): string {
+  const rawLabel = el.getAttribute("aria-label") ?? "";
+  const prefix = "Play the YouTube video: ";
+  return rawLabel.startsWith(prefix) ? rawLabel.slice(prefix.length) : "";
+}
+
 // Extract clean visible plain text from a table cell, skipping `{ .annotate }`
 // badges, footnote reference superscripts, and duplicate KaTeX layers. Live
 // `{{ expr }}` variable values are read straight from the current DOM text.
@@ -303,14 +318,35 @@ function collectCellPlainText(node: Node): string {
   if (el.classList.contains("katex")) return readKatexSource(el);
   if (el.tagName === "BR") return " ";
   if (el.tagName === "IMG") return el.getAttribute("alt") ?? "";
+  if (el.tagName === "VIDEO") return el.getAttribute("aria-label") ?? "";
+  if (el.classList.contains("doco-youtube")) return readYoutubeAlt(el);
   let out = "";
   for (const child of el.childNodes) out += collectCellPlainText(child);
   return out;
 }
 
+function collectChildrenMarkdown(parent: Node): string {
+  const children = parent.childNodes;
+  let inner = "";
+  for (let i = 0; i < children.length; i++) {
+    const marker = inlineStyleMarker(children[i]);
+    if (marker !== null) {
+      let combined = collectChildrenMarkdown(children[i]);
+      while (i + 1 < children.length && inlineStyleMarker(children[i + 1]) === marker) {
+        i++;
+        combined += collectChildrenMarkdown(children[i]);
+      }
+      inner += wrapInlineMarker(combined, marker);
+    } else {
+      inner += collectCellMarkdown(children[i]);
+    }
+  }
+  return inner;
+}
+
 // Serialize a table cell back to GFM inline Markdown so whole-table and
-// multi-column copies round-trip code spans, links, icons, emphasis, math, and
-// literal punctuation without losing formatting or splitting columns.
+// multi-column copies round-trip code spans, links, icons, emphasis, math,
+// videos, and literal punctuation without losing formatting or splitting columns.
 function collectCellMarkdown(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) {
     return escapeMarkdownCellText(collapseInlineWhitespace(node.nodeValue ?? ""));
@@ -335,9 +371,20 @@ function collectCellMarkdown(node: Node): string {
     const titlePart = title.length > 0 ? ` "${escapeLinkTitle(title)}"` : "";
     return src.length > 0 ? `![${alt}](${escapeLinkDestination(src)}${titlePart})` : alt;
   }
+  if (el.tagName === "VIDEO") {
+    const src = (el.getAttribute("src") ?? "").trim();
+    const alt = escapeMarkdownCellText(collapseCellText(el.getAttribute("aria-label") ?? ""));
+    const title = el.getAttribute("title") ?? "";
+    const titlePart = title.length > 0 ? ` "${escapeLinkTitle(title)}"` : "";
+    return src.length > 0 ? `![${alt}](${escapeLinkDestination(src)}${titlePart})` : alt;
+  }
+  if (el.classList.contains("doco-youtube")) {
+    const ytId = (el.getAttribute("data-yt-id") ?? "").trim();
+    const alt = escapeMarkdownCellText(collapseCellText(readYoutubeAlt(el)));
+    return ytId.length > 0 ? `![${alt}](https://youtu.be/${ytId})` : alt;
+  }
 
-  let inner = "";
-  for (const child of el.childNodes) inner += collectCellMarkdown(child);
+  const inner = collectChildrenMarkdown(el);
 
   if (el.tagName === "A") {
     const rawHref = el.getAttribute("href");
@@ -357,14 +404,14 @@ function collectCellMarkdown(node: Node): string {
     }
     const trimmed = inner.trim();
     const label = trimmed.length > 0 ? trimmed : escapeMarkdownCellText(href);
+    const dest = href.length > 0 ? escapeLinkDestination(href) : title.length > 0 ? "<>" : "";
     const titlePart = title.length > 0 ? ` "${escapeLinkTitle(title)}"` : "";
     const lead = inner.startsWith(" ") ? " " : "";
     const trail = inner.endsWith(" ") ? " " : "";
-    return `${lead}[${label}](${escapeLinkDestination(href)}${titlePart})${trail}`;
+    return `${lead}[${label}](${dest}${titlePart})${trail}`;
   }
-  if (el.tagName === "STRONG" || el.tagName === "B") return wrapInlineMarker(inner, "**");
-  if (el.tagName === "EM" || el.tagName === "I") return wrapInlineMarker(inner, "*");
-  if (el.tagName === "DEL" || el.tagName === "S") return wrapInlineMarker(inner, "~~");
+  const marker = inlineStyleMarker(el);
+  if (marker !== null) return wrapInlineMarker(inner, marker);
   return inner;
 }
 
@@ -1152,18 +1199,35 @@ function onKeydown(event: KeyboardEvent): void {
   if (event.key === "ArrowRight") {
     event.preventDefault();
     moveFocusByArrow(activeFrame, table, 0, 1, event.shiftKey);
+  }
+}
+
+// Intercept Enter/Space inside a selecting table in capture phase so earlier
+// bubble-phase document listeners (e.g. copyable inline code) cannot steal
+// cell-selection keys while Escape remains in bubble phase for popovers.
+function onKeydownCapture(event: KeyboardEvent): void {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  if (event.defaultPrevented) return;
+  if (!activeFrame?.isConnected || !activeFrame.hasAttribute("data-selecting")) {
+    activeFrame = null;
     return;
   }
+  if (!isFrameVisible(activeFrame)) return;
+  if (isEditableTarget(event.target)) return;
 
-  if (event.key === "Enter" || event.key === " ") {
-    const cell = active.closest<HTMLTableCellElement>("td, th");
-    if (cell === null) return;
-    const location = locateCell(table, cell);
-    if (location === null) return;
-    event.preventDefault();
-    const toggle = event.key === " " ? !event.shiftKey : event.ctrlKey || event.metaKey;
-    applyCellPick(activeFrame, table, location, event.shiftKey, toggle, true);
-  }
+  const active = document.activeElement;
+  if (active === null || !activeFrame.contains(active)) return;
+  const table = activeFrame.querySelector("table");
+  if (!table?.contains(active)) return;
+
+  const cell = active.closest<HTMLTableCellElement>("td, th");
+  if (cell === null) return;
+  const location = locateCell(table, cell);
+  if (location === null) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const toggle = event.key === " " ? !event.shiftKey : event.ctrlKey || event.metaKey;
+  applyCellPick(activeFrame, table, location, event.shiftKey, toggle, true);
 }
 
 /** Localizes server-rendered table action labels on mount and after client-side
@@ -1221,6 +1285,7 @@ export function setupTables(): () => void {
   document.addEventListener("click", onClickCapture, { capture: true });
   document.addEventListener("click", onClick);
   document.addEventListener("dblclick", onDblClick);
+  document.addEventListener("keydown", onKeydownCapture, { capture: true });
   document.addEventListener("keydown", onKeydown);
   return () => {
     if (activeFrame !== null) exitSelectMode(activeFrame);
@@ -1233,6 +1298,7 @@ export function setupTables(): () => void {
     document.removeEventListener("click", onClickCapture, { capture: true });
     document.removeEventListener("click", onClick);
     document.removeEventListener("dblclick", onDblClick);
+    document.removeEventListener("keydown", onKeydownCapture, { capture: true });
     document.removeEventListener("keydown", onKeydown);
     for (const timer of copyTimers.values()) window.clearTimeout(timer);
     copyTimers.clear();
