@@ -36,6 +36,7 @@ function replaceIcons(value: string): ElementContent[] | null {
         // resolveIconHast is Lucide-first with a Font Awesome fallback.
         const icon = isIconCandidate(name) ? resolveIconHast(name, ICON_CLASS) : null;
         if (icon !== null) {
+          icon.properties["data-icon"] = name;
           if (buffer.length > 0) {
             out.push({ type: "text", value: buffer });
             buffer = "";

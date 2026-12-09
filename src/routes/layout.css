@@ -619,13 +619,374 @@ html:not(.dark) .dark-only {
    `break-word`: both only break a word when the line would otherwise overflow,
    but `anywhere` also shrinks the block's min-content width, which is what stops
    the container from being widened in the first place. Inherited, so it reaches
-   links, list items, headings, and table cells. The code paths set their own
-   (see `.code-block pre` and inline `code` below). Scoped to text-bearing blocks
-   rather than the whole `.prose` subtree: `anywhere` also lowers min-content
-   width, which would let flex/grid children (the inputs card, tabs, admonition
-   bodies) squash harder than intended. `:where()` keeps specificity at 0. */
-.prose :where(p, li, dd, dt, blockquote, figcaption, h1, h2, h3, h4, h5, h6, td, th) {
+   links, list items, and headings. Code paths set their own (see `.code-block pre`
+   and inline `code` below), and tables are deliberately excluded: `anywhere` on
+   `td, th` collapses every column's min-content to 1ch and crushes wide tables
+   into mid-word vertical strips instead of letting `.doco-table` scroll cleanly.
+   Scoped to text-bearing blocks rather than the whole `.prose` subtree so
+   flex/grid children (inputs card, tabs, admonition bodies) keep natural widths.
+   `:where()` keeps specificity at 0. */
+.prose :where(p, li, dd, dt, blockquote, figcaption, h1, h2, h3, h4, h5, h6) {
   overflow-wrap: anywhere;
+}
+
+/* Markdown tables (.doco-table-frame). The renderer wraps every non-chart
+   <table> in a bordered frame containing a hover-revealed header action overlay
+   (`.doco-table-actions`) and a keyboard-scrollable `.doco-table` viewport. At
+   rest on desktop, tables carry zero extra chrome; hovering or focusing reveals
+   select + copy vertically centered at the top-right of the header bar, while
+   `:last-child` right padding keeps the rightmost column clear of the icons.
+   Unlayered so these rules beat @tailwindcss/typography's utility-layer table
+   defaults (zero outer cell padding, tight gaps). The table stays inside .prose
+   (only the controls are `not-prose`) so inline code, links, swatches,
+   variables, footnotes, and annotation badges inside cells keep their prose
+   styling. */
+.doco-article {
+  container-type: inline-size;
+  container-name: doco-article;
+}
+.doco-table-frame {
+  --doco-thead-h: 2.25rem;
+  position: relative;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  background: var(--background);
+  scroll-margin-top: 5rem;
+}
+.prose-sm .doco-table-frame {
+  --doco-thead-h: 2rem;
+}
+/* Top-level tables in the doco viewer can expand from the 72ch prose measure up
+   to the surrounding max-w-3xl article frame (matching the page header and CTA
+   edges) while shrinking cleanly on narrow screens and never touching the side
+   rails. Nested tables (callouts, collapsibles, cards, tabs) stay 100% of their
+   own container. */
+.doco-article .prose > .doco-table-frame {
+  width: max-content;
+  min-width: 100%;
+  max-width: 100cqi;
+}
+.doco-table {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.doco-table:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.doco-table table {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 0.875em;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  scroll-margin-top: 5rem;
+}
+.doco-table thead {
+  border-bottom: 0;
+  background: color-mix(in oklch, var(--muted) 65%, var(--background));
+}
+.doco-table thead tr {
+  height: var(--doco-thead-h);
+}
+.doco-table thead th {
+  height: var(--doco-thead-h);
+  padding: 0.375rem 1rem;
+  font-weight: 500;
+  color: var(--foreground);
+  text-align: start;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.doco-table thead:not(:last-child) th {
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+.doco-table tbody tr {
+  border-bottom: 1px solid var(--border);
+  transition: background-color 150ms ease;
+}
+.doco-table tbody tr:last-child {
+  border-bottom: 0;
+}
+.doco-table tbody tr:hover {
+  background: color-mix(in oklch, var(--muted) 45%, transparent);
+}
+.doco-table td {
+  padding: 0.75rem 1rem;
+  vertical-align: top;
+  color: var(--foreground);
+  overflow-wrap: break-word;
+}
+/* Column hints tagged by rehypeTables on 4+ column tables: short-value columns
+   stay on one crisp line instead of splitting at hyphens/spaces, while prose
+   columns keep a readable floor width when the table scrolls horizontally. */
+.doco-table td.doco-col-nowrap {
+  white-space: nowrap;
+}
+.doco-table td.doco-col-prose {
+  min-width: 16rem;
+}
+/* Re-assert GFM column alignment (presentational HTML align attribute loses to
+   an unlayered text-align: start declaration above). */
+.doco-table :is(th, td)[align="center"] {
+  text-align: center;
+}
+.doco-table :is(th, td)[align="right"] {
+  text-align: right;
+}
+/* Compact rhythm inside prose-sm surfaces (discussion replies, edit history,
+   inbox, editor preview). */
+.prose-sm .doco-table thead th {
+  padding: 0.25rem 0.75rem;
+}
+.prose-sm .doco-table td {
+  padding: 0.5rem 0.75rem;
+}
+/* Reserve right padding on the rightmost column so its header title and
+   right-aligned values stay clear of the top-right header action overlay when
+   scrolled all the way to the right (or on non-scrolling tables). */
+.doco-table :is(th, td):last-child,
+.prose-sm .doco-table :is(th, td):last-child {
+  padding-inline-end: 5rem;
+}
+.doco-table-frame:not(:has([data-table-select])) .doco-table :is(th, td):last-child,
+.prose-sm .doco-table-frame:not(:has([data-table-select])) .doco-table :is(th, td):last-child {
+  padding-inline-end: 3rem;
+}
+/* Inline code inside 0.875em table cells stays crisp and legible rather than
+   shrinking twice. */
+.prose .doco-table :not(pre) > code {
+  font-size: 0.9em;
+}
+/* Hover-revealed action overlay vertically centered on the right edge of the
+   header bar (matching code-block copy/select). Pinned to `.doco-table-frame`
+   so wide tables scroll underneath it; shares `--doco-thead-h` and the inset
+   bottom hairline with `thead` so it aligns pixel-for-pixel in every surface. */
+.doco-table-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  height: var(--doco-actions-h, var(--doco-thead-h));
+  padding: 0 0.375rem 0 0.5rem;
+  background: color-mix(in oklch, var(--muted) 65%, var(--background));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+.doco-table-frame:has(tbody) > .doco-table-actions {
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+.doco-table-frame:hover > .doco-table-actions,
+.doco-table-frame:focus-within > .doco-table-actions,
+.doco-table-frame[data-selecting] > .doco-table-actions,
+.doco-table-frame[data-copied] > .doco-table-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.doco-table-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.625rem;
+  height: 1.625rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  scroll-margin-top: 5rem;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease;
+}
+.doco-table-btn:hover {
+  color: var(--foreground);
+  background: color-mix(in oklch, var(--muted) 90%, var(--foreground) 8%);
+}
+.doco-table-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.doco-table-frame[data-selecting] .doco-table-select,
+.doco-table-frame[data-selecting] .doco-table-select:hover {
+  color: var(--primary);
+}
+.doco-table-check-icon {
+  display: none;
+}
+.doco-table-frame[data-copied] .doco-table-copy-icon {
+  display: none;
+}
+.doco-table-frame[data-copied] .doco-table-check-icon {
+  display: inline-flex;
+}
+/* Selection mode: cells, headers, and the injected sticky row rail invite
+   1-click / drag selection. Opaque backgrounds on the sticky rail keep
+   horizontally scrolling cells from bleeding through behind row numbers. */
+.doco-table-frame[data-selecting] .doco-table :is(th, td) {
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  scroll-margin-top: 5rem;
+}
+.doco-table-frame[data-selecting] .doco-table :is(th, td):not(.doco-table-rail) {
+  scroll-margin-inline-start: 2.5rem;
+}
+.doco-table-frame[data-selecting] .doco-table thead th:not(.doco-table-rail) {
+  scroll-margin-inline-end: 5rem;
+}
+.doco-table-frame[data-selecting] .doco-table :is(a, img) {
+  -webkit-user-drag: none;
+}
+.doco-table-frame[data-selecting] .doco-table :is(th, td, .doco-table-rail-btn):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.doco-table-frame[data-selecting] .doco-table tbody tr:hover {
+  background: transparent;
+}
+.doco-table-frame[data-selecting] .doco-table :is(th, td):hover {
+  background: color-mix(in oklch, var(--primary) 10%, transparent);
+}
+.doco-table :is(th, td).doco-table-rail {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  width: 2rem;
+  min-width: 2rem;
+  padding: 0;
+  text-align: center;
+  vertical-align: middle;
+  font-size: 0.7rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+  box-shadow: inset -1px 0 0 var(--border);
+}
+.doco-table-rail-btn {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  scroll-margin-top: 5rem;
+}
+.doco-table thead th.doco-table-corner {
+  padding: 0;
+  background: color-mix(in oklch, var(--muted) 65%, var(--background));
+}
+.doco-table thead:not(:last-child) th.doco-table-corner {
+  box-shadow:
+    inset -1px 0 0 var(--border),
+    inset 0 -1px 0 var(--border);
+}
+.doco-table thead th.doco-table-corner::after {
+  content: "";
+  position: absolute;
+  right: 0.25rem;
+  bottom: 0.25rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  pointer-events: none;
+  background: color-mix(in oklch, var(--muted-foreground) 65%, transparent);
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  transition: background-color 150ms ease;
+}
+.doco-table thead th.doco-table-corner:hover::after,
+.doco-table thead th.doco-table-corner[data-selected]::after {
+  background: var(--foreground);
+}
+.doco-table tbody td.doco-table-row-handle {
+  background: color-mix(in oklch, var(--muted) 30%, var(--background));
+}
+.doco-table-frame[data-selecting] .doco-table :is(th, td).doco-table-rail:hover {
+  color: var(--foreground);
+  background: color-mix(in oklch, var(--primary) 14%, var(--background));
+}
+.doco-table-frame .doco-table :is(th, td)[data-selected] {
+  background: color-mix(in oklch, var(--primary) 18%, transparent);
+  outline: 1px solid color-mix(in oklch, var(--primary) 45%, transparent);
+  outline-offset: -1px;
+}
+.doco-table-frame[data-selecting] .doco-table :is(th, td).doco-table-rail[data-selected] {
+  color: var(--foreground);
+  background: color-mix(in oklch, var(--primary) 18%, var(--background));
+}
+.doco-table-frame[data-selecting] .doco-table :is(th, td)[data-selected]:hover {
+  background: color-mix(in oklch, var(--primary) 26%, transparent);
+}
+.doco-table-frame[data-selecting] .doco-table :is(th, td).doco-table-rail[data-selected]:hover {
+  color: var(--foreground);
+  background: color-mix(in oklch, var(--primary) 26%, var(--background));
+}
+/* Touch devices have no hover; keep the header overlay softly visible with
+   comfortable touch targets and matching header height + right clearance. */
+@media (hover: none), (pointer: coarse) {
+  .doco-table-frame,
+  .prose-sm .doco-table-frame {
+    --doco-thead-h: 2.5rem;
+  }
+  .doco-table :is(th, td):last-child,
+  .prose-sm .doco-table :is(th, td):last-child {
+    padding-inline-end: 5.5rem;
+  }
+  .doco-table-frame:not(:has([data-table-select])) .doco-table :is(th, td):last-child,
+  .prose-sm .doco-table-frame:not(:has([data-table-select])) .doco-table :is(th, td):last-child {
+    padding-inline-end: 3.25rem;
+  }
+  .doco-table-actions {
+    padding: 0 0.25rem 0 0.375rem;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .doco-table-btn {
+    width: 2.125rem;
+    height: 2.25rem;
+  }
+  .doco-table :is(th, td).doco-table-rail {
+    width: 2.5rem;
+    min-width: 2.5rem;
+  }
+  .doco-table-frame[data-selecting] .doco-table thead th:not(.doco-table-rail) {
+    scroll-margin-inline-end: 5.5rem;
+  }
+}
+@media (forced-colors: active) {
+  .doco-table-frame .doco-table :is(th, td)[data-selected] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .doco-table-frame[data-selecting] .doco-table-select,
+  .doco-table-frame .doco-table :is(th, td).doco-table-rail[data-selected] {
+    color: Highlight;
+  }
+  .doco-table thead th.doco-table-corner::after {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+  .doco-table thead th.doco-table-corner[data-selected]::after {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
 }
 
 /* Inline code (prose) + docomd inline enhancements. The typography plugin wraps

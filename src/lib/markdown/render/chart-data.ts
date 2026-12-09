@@ -45,14 +45,73 @@ export function buildChartModel(headers: string[], rows: string[][]): ChartModel
   return { data, series };
 }
 
+export type ColumnAlign = "left" | "center" | "right" | null;
+
+export interface TableMarkdownOptions {
+  alignments?: readonly ColumnAlign[];
+  /** When true, cells are already serialized as inline Markdown and only need
+   *  single-line normalization instead of plain-text escaping. */
+  preformatted?: boolean;
+}
+
+const MARKDOWN_CELL_ESCAPES = new Set([
+  "\\",
+  "|",
+  "*",
+  "_",
+  "`",
+  "[",
+  "]",
+  "<",
+  "~",
+  "$",
+  "&",
+  "!",
+]);
+
+/** Escapes GFM table delimiters and Markdown inline syntax in plain text so the
+ *  text round-trips verbatim when pasted into a Markdown document. String ops
+ *  only. Escaping `\` before `|` ensures literal `\|` emits `\\\|`, keeping GFM
+ *  from splitting the row on the pipe. */
+export function escapeMarkdownCellText(raw: string): string {
+  let out = "";
+  for (const ch of raw) {
+    if (MARKDOWN_CELL_ESCAPES.has(ch)) out += "\\";
+    out += ch;
+  }
+  return out;
+}
+
+function normalizeSingleLine(raw: string): string {
+  return raw.split("\r").join(" ").split("\n").join(" ").trim();
+}
+
+function sanitizeMarkdownCell(raw: string): string {
+  return escapeMarkdownCellText(normalizeSingleLine(raw));
+}
+
+function formatDividerCell(width: number, align: ColumnAlign): string {
+  if (align === "left") return ":" + "-".repeat(width - 1);
+  if (align === "center") return ":" + "-".repeat(width - 2) + ":";
+  if (align === "right") return "-".repeat(width - 1) + ":";
+  return "-".repeat(width);
+}
+
 /** Renders header + body cells back to a GitHub-flavored Markdown table, columns
  *  padded to the widest cell so the copied text stays readable. Drives the chart's
- *  "copy table as Markdown" button. */
-export function tableToMarkdown(headers: string[], rows: string[][]): string {
-  // Column widths: the widest cell in each column, at least 3 (a valid `---` cell).
-  const widths = headers.map((header, col) => {
+ *  and table's "copy as Markdown" buttons. */
+export function tableToMarkdown(
+  headers: readonly string[],
+  rows: readonly (readonly string[])[],
+  options?: TableMarkdownOptions,
+): string {
+  const cleanCell = options?.preformatted === true ? normalizeSingleLine : sanitizeMarkdownCell;
+  const cleanHeaders = headers.map(cleanCell);
+  const cleanRows = rows.map((row) => row.map(cleanCell));
+  // Column widths: the widest cell in each column, at least 3 (valid `---`, `:--`, `:-:`, `--:`).
+  const widths = cleanHeaders.map((header, col) => {
     let max = header.length;
-    for (const row of rows) {
+    for (const row of cleanRows) {
       const cell = row.at(col) ?? "";
       if (cell.length > max) max = cell.length;
     }
@@ -65,6 +124,9 @@ export function tableToMarkdown(headers: string[], rows: string[][]): string {
     });
     return `| ${padded.join(" | ")} |`;
   };
-  const divider = `| ${widths.map((width) => "-".repeat(width)).join(" | ")} |`;
-  return [formatRow(headers), divider, ...rows.map(formatRow)].join("\n");
+  const dividerCells = widths.map((width, col) =>
+    formatDividerCell(width, options?.alignments?.at(col) ?? null),
+  );
+  const divider = `| ${dividerCells.join(" | ")} |`;
+  return [formatRow(cleanHeaders), divider, ...cleanRows.map(formatRow)].join("\n");
 }
