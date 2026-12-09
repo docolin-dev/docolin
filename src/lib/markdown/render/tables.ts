@@ -1,6 +1,7 @@
 import { h } from "hastscript";
 import type { Element, ElementContent, Root } from "hast";
 import { SKIP, visit } from "unist-util-visit";
+import { m } from "$paraglide/messages";
 import { iconHast } from "./icons.ts";
 
 // Wraps rendered Markdown tables in a bordered `.doco-table-frame` containing a
@@ -132,6 +133,8 @@ function classifyColumns(table: Element): void {
 // header clear of the icons. English fallbacks live in cached HTML and are
 // localized by the client enhancer (tables.ts) on mount.
 function tableActions(selectable: boolean): Element {
+  const selectLabel = m.doco_table_select({}, { locale: "en" });
+  const copyLabel = m.doco_table_copy({}, { locale: "en" });
   const buttons: ElementContent[] = [];
   if (selectable) {
     buttons.push(
@@ -142,8 +145,8 @@ function tableActions(selectable: boolean): Element {
           class: ["doco-table-btn", "doco-table-select"],
           "data-table-select": "",
           "aria-pressed": "false",
-          "aria-label": "Select cells, rows, or columns",
-          title: "Select cells, rows, or columns",
+          "aria-label": selectLabel,
+          title: selectLabel,
         },
         [iconHast("text-select", "size-3.5")],
       ),
@@ -156,8 +159,8 @@ function tableActions(selectable: boolean): Element {
         type: "button",
         class: ["doco-table-btn", "doco-table-copy"],
         "data-table-copy": "",
-        "aria-label": "Copy table as Markdown",
-        title: "Copy table as Markdown",
+        "aria-label": copyLabel,
+        title: copyLabel,
       },
       [
         iconHast("copy", "doco-table-copy-icon size-3.5"),
