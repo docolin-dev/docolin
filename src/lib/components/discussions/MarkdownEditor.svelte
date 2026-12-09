@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onMount, tick } from "svelte";
   import { m } from "$paraglide/messages";
   import Heading from "@lucide/svelte/icons/heading";
   import Bold from "@lucide/svelte/icons/bold";
@@ -38,6 +38,7 @@
   }: Props = $props();
 
   let textarea = $state<HTMLTextAreaElement | null>(null);
+  let previewEl = $state<HTMLElement | null>(null);
   let tab = $state<"write" | "preview">("write");
 
   // Preview renders client-side (renderMarkdownPreview lazy-loads shiki), so the
@@ -46,6 +47,10 @@
   let previewHtml = $state("");
   let previewLoading = $state(false);
   let lastPreviewedText = "";
+  let enhancePreviewTables = $state<((root?: ParentNode) => void) | null>(null);
+  onMount(async () => {
+    enhancePreviewTables = (await import("$lib/markdown/tables")).enhanceTables;
+  });
   $effect(() => {
     if (tab !== "preview") return;
     const text = value;
@@ -65,6 +70,15 @@
         lastPreviewedText = text;
       }
       previewLoading = false;
+    });
+  });
+  $effect(() => {
+    if (tab !== "preview" || previewHtml.length === 0) return;
+    const root = previewEl;
+    const run = enhancePreviewTables;
+    if (root === null || run === null) return;
+    void tick().then(() => {
+      if (root.isConnected) run(root);
     });
   });
 
@@ -255,7 +269,10 @@
         {m.discussion_editor_preview_loading()}
       </p>
     {:else if previewHtml.length > 0}
-      <div class="prose prose-stone dark:prose-invert prose-sm min-h-32 max-w-none px-3 py-3">
+      <div
+        bind:this={previewEl}
+        class="prose prose-stone dark:prose-invert prose-sm min-h-32 max-w-none px-3 py-3"
+      >
         <!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized in renderMarkdownPreview -->
         {@html previewHtml}
       </div>

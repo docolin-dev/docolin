@@ -39,6 +39,7 @@ import { remarkVars } from "./vars.ts";
 import { chartHandler } from "./chart.ts";
 import { treeHandler } from "./tree.ts";
 import { rehypeAnnotations } from "./annotations.ts";
+import { rehypeTables } from "./tables.ts";
 import { remarkInlineEnhance } from "./inline-enhance.ts";
 import { remarkMedia } from "./media.ts";
 import { iconHast } from "./icons.ts";
@@ -67,7 +68,8 @@ import { rehypeSanitizeUrls } from "./sanitize.ts";
 //    deploy first, docs after it is verifiably live) applies even with webhooks
 //    off; wait for the new build to actually serve before resyncing.
 // 7: file trees ({ .tree } lists, incl. the .annotate combination).
-export const RENDERER_VERSION = "7";
+// 8: scrollable .doco-table-frame + column hints + header copy/select overlay + card min-w-0 + icon data-icon.
+export const RENDERER_VERSION = "8";
 
 /** Shiki dual theme: light + dark emitted together as CSS variables
  *  (`defaultColor: false`), so rendered code switches with the `.dark` class with
@@ -361,6 +363,7 @@ export function createMarkdownRenderer(
     .use(rehypeTaskLists)
     .use(rehypeIconShortcodes)
     .use(rehypeAnnotations)
+    .use(rehypeTables)
     .use(rehypeSanitizeUrls)
     .use(rehypeStringify);
 

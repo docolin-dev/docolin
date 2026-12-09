@@ -84,6 +84,8 @@ export function setupInlineCopy(): () => void {
     if (!(event.target instanceof Element)) return;
     const code = event.target.closest<HTMLElement>(COPYABLE);
     if (code === null) return;
+    // Table selection mode owns Enter/Space inside cells while active.
+    if (code.closest(".doco-table-frame[data-selecting]") !== null) return;
     event.preventDefault();
     copyFrom(code);
   }

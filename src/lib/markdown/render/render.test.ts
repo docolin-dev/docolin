@@ -898,3 +898,86 @@ describe("file trees", () => {
     expect(html).not.toContain("code-annotation");
   });
 });
+
+describe("tables", () => {
+  it("wraps GFM tables in a .doco-table-frame with header actions and viewport", async () => {
+    const html = await render("| Snack | Crunch |\n| - | - |\n| Ants | high |\n");
+    expect(html).toContain(
+      '<div class="doco-table-frame my-6"><div class="doco-table-actions not-prose">',
+    );
+    expect(html).toContain('<div class="doco-table"><table>');
+    expect(html).not.toContain('<div class="doco-table" tabindex="0">');
+    expect(html).not.toContain("doco-table-selection-bar");
+    expect(html).toContain("data-table-select");
+    expect(html).toContain("data-table-copy");
+    expect(html).not.toContain("doco-col-nowrap");
+    expect(html).not.toContain("doco-col-prose");
+  });
+
+  it("omits selection controls on header-only tables while keeping copy", async () => {
+    const html = await render("| Snack | Crunch |\n| - | - |\n");
+    expect(html).toContain("data-table-copy");
+    expect(html).not.toContain("data-table-select");
+  });
+
+  it("classifies short and prose columns on 4+ column tables", async () => {
+    const html = await render(
+      [
+        "| Provider | Region | Latency | Notes |",
+        "| - | - | -: | - |",
+        "| Canopy Edge | `eu-central` | 14 ms | Primary edge cluster with automatic regional failover and caching. |",
+      ].join("\n") + "\n",
+    );
+    expect(html).toContain('<div class="doco-table"><table>');
+    expect(html).toContain('class="doco-col-nowrap"');
+    expect(html).toContain('class="doco-col-prose"');
+    expect(html).toContain('align="right"');
+  });
+
+  it("ignores hidden KaTeX MathML and footnote refs when classifying column widths", async () => {
+    const html = await render(
+      [
+        "| Algorithm | Complexity | Cost | Notes |",
+        "| - | - | - | - |",
+        "| Merge sort | $O(n \\log n)$ | 42[^c] | Short note |",
+        "",
+        "[^c]: Cost footnote.",
+      ].join("\n") + "\n",
+    );
+    expect(html).toContain('<td class="doco-col-nowrap"><span class="katex">');
+    expect(html).not.toContain("doco-col-prose");
+  });
+
+  it("does not wrap chart source tables in .doco-table-frame", async () => {
+    const html = await render(
+      "| Month | Ants |\n| - | - |\n| Jan | 186 |\n\n{ .chart type=bar }\n",
+    );
+    expect(html).toContain('data-doco-chart="bar"');
+    expect(html).toContain('<table class="sr-only">');
+    expect(html).not.toContain("doco-table");
+  });
+
+  it("composes with { .annotate } by wrapping after annotation resolution", async () => {
+    const html = await render(
+      "| Step | Action |\n| - | - |\n| 1 | Push to branch (1) |\n\n{ .annotate }\n\n1. Triggers webhook sync.\n",
+    );
+    expect(html).toContain('<div class="doco-table"><table class="annotate">');
+    expect(html).toContain("code-annotation");
+    expect(html).toContain("code-annotations");
+    expect(html).toContain("sr-only");
+    expect(html).not.toContain("(1)");
+  });
+
+  it("adds min-w-0 to cards so nested tables stay constrained inside grid tracks", async () => {
+    const html = await render(
+      "!!! cards { cols=2 }\n    - **Card**\n\n      | a | b | c | d |\n      | - | - | - | - |\n      | 1 | 2 | 3 | 4 |\n",
+    );
+    expect(html).toContain("min-w-0");
+    expect(html).toContain("doco-table-frame");
+  });
+
+  it("stamps data-icon on inline :icon: shortcodes so table Markdown copy can round-trip them", async () => {
+    const html = await render("| Status |\n| - |\n| Goes **up** :arrow-up: |\n");
+    expect(html).toContain('data-icon="arrow-up"');
+  });
+});

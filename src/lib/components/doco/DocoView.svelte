@@ -718,7 +718,7 @@
   </aside>
 
   <article data-prefetch-scope="content" class="min-w-0 flex-1">
-    <div class="mx-auto max-w-3xl">
+    <div class="doco-article mx-auto max-w-3xl">
       <!-- Doco header in three visual zones answering distinct reader
            questions: identity (title + description), applicability (is this
            for me / how long), authorship (who & when & trust signals).

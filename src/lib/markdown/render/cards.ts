@@ -132,7 +132,7 @@ function buildCard(state: State, item: ListItem, groupHorizontal: boolean): Elem
 
   // No recognizable title -> a plain card, rendered as-is.
   if (titleNode === null || paragraph?.type !== "paragraph") {
-    return h("div", { class: ["border", "p-6", ...BODY_RESET] }, state.all(item));
+    return h("div", { class: ["min-w-0", "border", "p-6", ...BODY_RESET] }, state.all(item));
   }
 
   const href = titleNode.type === "link" ? titleNode.url : null;
@@ -196,7 +196,7 @@ function buildCard(state: State, item: ListItem, groupHorizontal: boolean): Elem
 
   // The card frame (border + theme + hover); padding is added per layout below,
   // because an image card pushes the image flush and pads only the content.
-  const frame = ["card", "group", "relative", "border", "transition-colors"];
+  const frame = ["card", "group", "relative", "min-w-0", "border", "transition-colors"];
   if (theme !== undefined) frame.push(theme.border, theme.body);
   if (href !== null) frame.push("hover:border-primary/50");
 
