@@ -97,6 +97,11 @@ function formatDividerCell(width: number, align: ColumnAlign): string {
   return "-".repeat(width);
 }
 
+// Fall back to compact GFM rows when padding every row to the widest column
+// would expand a pathological table (e.g. one huge header + thousands of short
+// rows) into tens of megabytes of spaces.
+const MAX_PADDED_TABLE_CHARS = 200_000;
+
 /** Renders header + body cells back to a GitHub-flavored Markdown table, columns
  *  padded to the widest cell so the copied text stays readable. Drives the chart's
  *  and table's "copy as Markdown" buttons. */
@@ -117,15 +122,24 @@ export function tableToMarkdown(
     }
     return max < 3 ? 3 : max;
   });
-  const formatRow = (cells: string[]): string => {
-    const padded = widths.map((width, col) => {
-      const cell = cells.at(col) ?? "";
-      return cell + " ".repeat(Math.max(0, width - cell.length));
-    });
-    return `| ${padded.join(" | ")} |`;
-  };
+  let totalRowWidth = 2;
+  for (const width of widths) totalRowWidth += width + 3;
+  const compact = totalRowWidth * (cleanRows.length + 2) > MAX_PADDED_TABLE_CHARS;
+
+  const formatRow = compact
+    ? (cells: string[]): string => {
+        const cols = widths.map((_, col) => cells.at(col) ?? "");
+        return `| ${cols.join(" | ")} |`;
+      }
+    : (cells: string[]): string => {
+        const padded = widths.map((width, col) => {
+          const cell = cells.at(col) ?? "";
+          return cell + " ".repeat(Math.max(0, width - cell.length));
+        });
+        return `| ${padded.join(" | ")} |`;
+      };
   const dividerCells = widths.map((width, col) =>
-    formatDividerCell(width, options?.alignments?.at(col) ?? null),
+    formatDividerCell(compact ? 3 : width, options?.alignments?.at(col) ?? null),
   );
   const divider = `| ${dividerCells.join(" | ")} |`;
   return [formatRow(cleanHeaders), divider, ...cleanRows.map(formatRow)].join("\n");

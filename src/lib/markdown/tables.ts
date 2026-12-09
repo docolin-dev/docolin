@@ -344,6 +344,24 @@ function collectChildrenMarkdown(parent: Node): string {
   return inner;
 }
 
+function wrapMathSpan(tex: string): string {
+  const safe = escapePipesForMath(tex);
+  let maxRun = 0;
+  let run = 0;
+  for (const ch of safe) {
+    if (ch === "$") {
+      run++;
+      if (run > maxRun) maxRun = run;
+    } else {
+      run = 0;
+    }
+  }
+  const fence = "$".repeat(maxRun + 1);
+  if (maxRun === 0) return `$${safe}$`;
+  const pad = safe.startsWith("$") || safe.endsWith("$") ? " " : "";
+  return `${fence}${pad}${safe}${pad}${fence}`;
+}
+
 // Serialize a table cell back to GFM inline Markdown so whole-table and
 // multi-column copies round-trip code spans, links, icons, emphasis, math,
 // videos, and literal punctuation without losing formatting or splitting columns.
@@ -360,7 +378,7 @@ function collectCellMarkdown(node: Node): string {
   }
   if (el.classList.contains("katex")) {
     const tex = readKatexSource(el, true);
-    return tex.length > 0 ? `$${escapePipesForMath(tex)}$` : "";
+    return tex.length > 0 ? wrapMathSpan(tex) : "";
   }
   if (el.tagName === "BR") return " ";
   if (el.tagName === "CODE") return wrapCodeSpan(collectCellPlainText(el));
@@ -979,7 +997,7 @@ function onPointerEnd(event: PointerEvent): void {
       focusTargetAt(finished.table, state.focusPos)?.focus({ preventScroll: true });
     }
   }
-  if (suppressNextClick && suppressResetTimer === null) {
+  if (suppressNextClick && pendingPointerId === event.pointerId && suppressResetTimer === null) {
     // Clear after the synchronous click dispatch in case the pointer was
     // released outside the table and no click event fires.
     suppressResetTimer = window.setTimeout(() => {

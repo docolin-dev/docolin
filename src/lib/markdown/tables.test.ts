@@ -796,7 +796,7 @@ describe("tables client controller", () => {
     expect(cells[1].hasAttribute("data-selected")).toBe(true);
 
     // Lost pointerup after Ctrl+pointerdown (which starts no drag) must clear suppression
-    // on pointermove with buttons === 0, and synthetic detail===0 clicks must never be swallowed.
+    // on pointermove with buttons === 0, verified with a detail===1 click (no synthetic bypass).
     dispatchPointer(cells[0], "pointerdown", {
       button: 0,
       buttons: 1,
@@ -805,9 +805,25 @@ describe("tables client controller", () => {
       ctrlKey: true,
     });
     dispatchPointer(window, "pointermove", { buttons: 0, pointerId: 14, pointerType: "mouse" });
-    cells[1].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
+    cells[1].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
     expect(cells[1].hasAttribute("data-selected")).toBe(true);
     expect(cells[0].hasAttribute("data-selected")).toBe(false);
+
+    // An unrelated pointerup on a hybrid device must not cancel suppression for a held Ctrl-click.
+    dispatchPointer(cells[0], "pointerdown", {
+      button: 0,
+      buttons: 1,
+      pointerId: 16,
+      pointerType: "mouse",
+      ctrlKey: true,
+    });
+    expect(cells[0].hasAttribute("data-selected")).toBe(true);
+    dispatchPointer(window, "pointerup", { pointerId: 99, pointerType: "touch" });
+    await new Promise((resolve) => window.setTimeout(resolve, 10));
+    cells[0].dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, ctrlKey: true }),
+    );
+    expect(cells[0].hasAttribute("data-selected")).toBe(true);
 
     // Even if a mouse pointerdown never moved or blurred, a synthetic assistive click (detail === 0)
     // on another cell must still apply instead of being swallowed.
@@ -833,11 +849,11 @@ describe("tables client controller", () => {
     expect(document.activeElement === row1Btn).toBe(true);
   });
 
-  it("round-trips videos, YouTube facades, titled empty self-links, and adjacent emphasis spans", async () => {
+  it("round-trips videos, YouTube facades, titled empty self-links, adjacent emphasis spans, and dollar-sign TeX", async () => {
     const source = [
-      "| Video | YouTube | TitledSelf | AdjacentEmphasis |",
-      "| - | - | - | - |",
-      '| ![Demo](/demo.mp4) | ![Talk](https://youtu.be/dQw4w9WgXcQ) | [this page](<> "tooltip") [www.example.test](<> "two words") | *one*_two_ **a**__b__ |',
+      "| Video | YouTube | TitledSelf | AdjacentEmphasis | DollarMath |",
+      "| - | - | - | - | - |",
+      '| ![Demo](/demo.mp4) | ![Talk](https://youtu.be/dQw4w9WgXcQ) | [this page](<> "tooltip") [www.example.test](<> "two words") | *one*_two_ **a**__b__ | $$\\text{\\$5}$$ and $x^2$ |',
     ].join("\n");
     const html = await render(source + "\n");
     const body = installDom(html);
@@ -859,6 +875,8 @@ describe("tables client controller", () => {
     expect(copiedMd).toContain('[www.example.test](<> "two words")');
     expect(copiedMd).toContain("*onetwo*");
     expect(copiedMd).toContain("**ab**");
+    expect(copiedMd).toContain("$$\\text{\\$5}$$");
+    expect(copiedMd).toContain("$x^2$");
 
     const reparsed = await render(copiedMd + "\n");
     expect(reparsed).toContain('<video src="/demo.mp4"');
@@ -873,6 +891,10 @@ describe("tables client controller", () => {
     );
     expect(reparsed).toContain("<em>onetwo</em>");
     expect(reparsed).toContain("<strong>ab</strong>");
+    expect(reparsed).toContain(
+      '<annotation encoding="application/x-tex">\\text{\\$5}</annotation>',
+    );
+    expect(reparsed).toContain('<annotation encoding="application/x-tex">x^2</annotation>');
   });
 
   it("owns Enter and Space on copyable inline code inside a selecting table even when setupInlineCopy runs first", async () => {

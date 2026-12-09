@@ -152,6 +152,34 @@ describe("formatTableSelection", () => {
     expect(formatTableSelection([], [["x", "y"]], new Set())).toBe("x\ty");
     expect(formatTableSelection([], [["x", "y"]], selectRow(0, 2))).toBe("x\ty");
   });
+
+  it("keeps Markdown format for Select All on a one-column multi-row table while keeping single cells plain", () => {
+    const oneColHeaders = ["Command"];
+    const oneColRows = [["bun test"], ["bun run check"]];
+    const oneColMdRows = [["`bun test`"], ["`bun run check`"]];
+    const all = selectAll(2, 1);
+    expect(
+      formatTableSelection(oneColHeaders, oneColRows, all, {
+        alignments: ["right"],
+        markdownHeaders: oneColHeaders,
+        markdownRows: oneColMdRows,
+      }),
+    ).toBe(
+      [
+        "| Command         |",
+        "| --------------: |",
+        "| `bun test`      |",
+        "| `bun run check` |",
+      ].join("\n"),
+    );
+    expect(
+      formatTableSelection(oneColHeaders, oneColRows, selectCell(0, 0), {
+        alignments: ["right"],
+        markdownHeaders: oneColHeaders,
+        markdownRows: oneColMdRows,
+      }),
+    ).toBe("bun test");
+  });
 });
 
 describe("collapseCellText", () => {

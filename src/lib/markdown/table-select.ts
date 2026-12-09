@@ -260,7 +260,15 @@ export function formatTableSelection(
   const selectedCols = [...colSet].sort((a, b) => a - b);
   if (selectedRows.length === 0 || selectedCols.length === 0) return "";
 
-  if (selectedCols.length === 1) {
+  const isWholeMultiCellTable =
+    headers.length > 0 &&
+    rows.length > 1 &&
+    colCount > 0 &&
+    selection.size === rows.length * colCount &&
+    selectedRows.length === rows.length &&
+    selectedCols.length === colCount;
+
+  if (selectedCols.length === 1 && !isWholeMultiCellTable) {
     const col = selectedCols[0];
     return selectedRows.map((row) => rows[row]?.at(col) ?? "").join("\n");
   }

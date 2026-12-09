@@ -111,4 +111,17 @@ describe("tableToMarkdown", () => {
     expect(html).not.toContain("<img");
     expect(html).toContain("<td>![alt](/img.png)</td>");
   });
+
+  it("emits compact GFM rows with preserved alignment when padding would exceed the character budget", () => {
+    const wideHeader = "h".repeat(10_000);
+    const rows = Array.from({ length: 50 }, (_, idx) => [`r${String(idx)}`, String(idx)]);
+    const md = tableToMarkdown([wideHeader, "Num"], rows, {
+      alignments: ["left", "right"],
+    });
+    const lines = md.split("\n");
+    expect(lines).toHaveLength(52);
+    expect(lines[1]).toBe("| :-- | --: |");
+    expect(lines[2]).toBe("| r0 | 0 |");
+    expect(md.length).toBeLessThan(20_000);
+  });
 });

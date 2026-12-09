@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onMount, tick } from "svelte";
   import { m } from "$paraglide/messages";
   import Heading from "@lucide/svelte/icons/heading";
   import Bold from "@lucide/svelte/icons/bold";
@@ -46,6 +46,10 @@
   let previewHtml = $state("");
   let previewLoading = $state(false);
   let lastPreviewedText = "";
+  let enhanceMarkdown = $state<(() => void) | null>(null);
+  onMount(async () => {
+    enhanceMarkdown = (await import("$lib/markdown/hydrate")).enhanceRenderedMarkdown;
+  });
   $effect(() => {
     if (tab !== "preview") return;
     const text = value;
@@ -66,6 +70,12 @@
       }
       previewLoading = false;
     });
+  });
+  $effect(() => {
+    if (tab !== "preview" || previewHtml.length === 0) return;
+    const run = enhanceMarkdown;
+    if (run === null) return;
+    void tick().then(run);
   });
 
   // Wrap the selection with markers (bold, italic, inline code, link).
