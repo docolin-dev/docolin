@@ -603,6 +603,7 @@
   "doco_var_unfilled_hint": "Click to jump to this input.",
   "doco_meta_applies_to": "applies to",
   "doco_meta_reading_time": "{minutes} min read",
+  "doco_mobilebar_close": "Close ({section})",
   "doco_mobilebar_contents": "Contents",
   "doco_mobilebar_nav": "Reader tools",
   "doco_mobilebar_search": "Search",

@@ -583,6 +583,7 @@
   "doco_var_unfilled_hint": "Cliquez pour accéder à ce champ.",
   "doco_meta_applies_to": "s'applique à",
   "doco_meta_reading_time": "{minutes} min de lecture",
+  "doco_mobilebar_close": "Fermer ({section})",
   "doco_mobilebar_contents": "Sommaire",
   "doco_mobilebar_nav": "Outils de lecture",
   "doco_mobilebar_search": "Rechercher",
