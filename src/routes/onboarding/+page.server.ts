@@ -43,15 +43,14 @@ function deriveDisplayName(
 }
 
 export const load: PageServerLoad = ({ locals, url, setHeaders }) => {
+  // Suggested handle / displayName and auth redirects are per-user. Never cache.
+  setHeaders({ "cache-control": "private, no-store" });
   if (!locals.auth.user) {
     redirect(302, localizeHref(`/signin?returnTo=/onboarding${url.search}`));
   }
   if (locals.dbUser) {
     redirect(302, safeReturnPathname(url.searchParams.get("returnTo"), localizeHref("/")));
   }
-  // Suggested handle / displayName come from the WorkOS user record; per-user
-  // and one-time. Never cache.
-  setHeaders({ "cache-control": "private, no-store" });
   return {
     suggestedHandle: deriveHandleFromEmail(locals.auth.user.email),
     suggestedDisplayName: deriveDisplayName(

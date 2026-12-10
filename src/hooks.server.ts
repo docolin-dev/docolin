@@ -1,5 +1,6 @@
 import type { Handle } from "@sveltejs/kit";
 import { sequence } from "@sveltejs/kit/hooks";
+import { adminGuardHandle } from "$lib/server/admin-guard";
 import { authService } from "$lib/server/auth";
 import { createAuthHandle } from "$lib/server/auth-handle";
 import { createRequestDb, runWithDb } from "$lib/server/db";
@@ -36,4 +37,10 @@ const dbHandle: Handle = ({ event, resolve }) => {
   return runWithDb(db, () => resolve(event));
 };
 
-export const handle = sequence(trackingParamsHandle, paraglideHandle, dbHandle, authHandle);
+export const handle = sequence(
+  trackingParamsHandle,
+  paraglideHandle,
+  dbHandle,
+  authHandle,
+  adminGuardHandle,
+);

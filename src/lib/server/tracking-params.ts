@@ -49,6 +49,7 @@ const SKIPPED_PATH_PREFIXES = [
   "/signin",
   "/signout",
   "/onboarding",
+  "/dashboard/admin",
 ] as const;
 
 const SVELTEKIT_INTERNAL_SUFFIXES = ["/__data.json", ".html__data.json", "/__route.js"] as const;

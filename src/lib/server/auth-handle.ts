@@ -193,6 +193,22 @@ export function createAuthHandle(deps: AuthHandleDeps): Handle {
 
     let response = await resolve(event);
 
+    // Fail closed on session-reading routes: unsafe methods (form actions,
+    // mutations) and responses that forgot to set Cache-Control (such as early
+    // 302 auth redirects or 401/404 denials) must never be stored in a shared
+    // cache. Public dashboard shells still opt in via explicit Cache-Control
+    // on GET/HEAD.
+    const method = event.request.method;
+    const isUnsafeMethod = method !== "GET" && method !== "HEAD";
+    if (
+      (isUnsafeMethod && response.headers.get("cache-control") !== "private, no-store") ||
+      !response.headers.has("cache-control")
+    ) {
+      const locked = new Response(response.body, response);
+      locked.headers.set("cache-control", "private, no-store");
+      response = locked;
+    }
+
     // Only emit a hint Set-Cookie from authHandle when WorkOS itself writes a
     // refreshed wos-session cookie so the two cookies always stay paired.
     // Missing hints without a token refresh are repaired client-side after

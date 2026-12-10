@@ -1,9 +1,11 @@
 import { desc, eq } from "drizzle-orm";
 import type { PageServerLoad } from "./$types";
+import { requirePlatformAdmin } from "$lib/server/admin-guard";
 import { db } from "$lib/server/db";
 import { claimRequests, users } from "$lib/server/db/schema";
 
-export const load: PageServerLoad = async () => {
+export const load: PageServerLoad = async ({ locals }) => {
+  requirePlatformAdmin(locals);
   const rows = await db
     .select({
       uid: claimRequests.uid,

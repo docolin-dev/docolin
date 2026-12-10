@@ -1,16 +1,14 @@
-import { error } from "@sveltejs/kit";
 import type { LayoutServerLoad } from "./$types";
+import { ADMIN_CACHE_CONTROL, requirePlatformAdmin } from "$lib/server/admin-guard";
 
-// Platform-admin gate. Returns 404 (not 403) for non-admins so the existence
-// of admin routes isn't leaked. Parent /dashboard layout already enforces
-// auth + onboarded; this just layers the admin check on top.
-//
-// Admin surfaces are intentionally not edge-cacheable: tiny audience, no real
-// freshness budget (admins want to see live moderation state), and the cost
-// of accidentally leaking another admin's view is high. Defensive no-store at
-// the layout level covers every child route in one place.
+// Platform-admin layout gate. Returns 404 (not 403) for non-admins so the
+// existence of admin routes is not revealed. `adminGuardHandle` in
+// `hooks.server.ts` already enforces this gate and `private, no-store` for
+// every `/dashboard/admin/**` request, and every child `+page.server.ts` load
+// also calls `requirePlatformAdmin(locals)` directly because SvelteKit runs
+// layout and leaf loads concurrently and can skip layouts on `__data.json`.
 export const load: LayoutServerLoad = ({ locals, setHeaders }) => {
-  if (!locals.dbUser?.isPlatformAdmin) error(404);
-  setHeaders({ "cache-control": "private, no-store" });
+  requirePlatformAdmin(locals);
+  setHeaders({ "cache-control": ADMIN_CACHE_CONTROL });
   return {};
 };

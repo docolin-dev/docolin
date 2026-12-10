@@ -2,11 +2,13 @@ import { error, fail, redirect } from "@sveltejs/kit";
 import { and, eq, ne } from "drizzle-orm";
 import { localizeHref } from "$paraglide/runtime";
 import type { Actions, PageServerLoad } from "./$types";
+import { requirePlatformAdmin } from "$lib/server/admin-guard";
 import { db } from "$lib/server/db";
 import { claimRequests, users } from "$lib/server/db/schema";
 import { approveClaim, cancelClaim } from "$lib/server/claims";
 
-export const load: PageServerLoad = async ({ params }) => {
+export const load: PageServerLoad = async ({ locals, params }) => {
+  requirePlatformAdmin(locals);
   const rows = await db
     .select({
       uid: claimRequests.uid,

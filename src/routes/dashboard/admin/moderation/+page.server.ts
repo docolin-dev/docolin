@@ -1,5 +1,6 @@
 import { fail } from "@sveltejs/kit";
 import type { Actions, PageServerLoad } from "./$types";
+import { requirePlatformAdmin } from "$lib/server/admin-guard";
 import {
   adminHide,
   adminRedact,
@@ -14,12 +15,12 @@ import {
 import type { ModerationTargetType } from "$lib/moderation-reasons";
 
 // Platform-admin moderation queue: open reports (grouped per target) plus
-// pending deletion requests, with the actions to resolve them. The parent
-// admin +layout.server.ts gates the *load* to platform admins and sets
-// no-store; form actions run independently of that load, so each one re-checks
-// isPlatformAdmin itself.
+// pending deletion requests, with the actions to resolve them. Both the load
+// and every form action check platform-admin status independently, alongside
+// `adminGuardHandle` in `hooks.server.ts`.
 
-export const load: PageServerLoad = async () => {
+export const load: PageServerLoad = async ({ locals }) => {
+  requirePlatformAdmin(locals);
   const [reportGroups, deletionRequests, actionLog] = await Promise.all([
     listOpenReports(),
     listPendingDeletionRequests(),
