@@ -1,12 +1,14 @@
 import { and, count, eq, inArray } from "drizzle-orm";
 import type { PageServerLoad } from "./$types";
+import { requirePlatformAdmin } from "$lib/server/admin-guard";
 import { db } from "$lib/server/db";
 import { deletionRequests, reports } from "$lib/server/db/schema";
 import { URGENT_REASONS } from "$lib/moderation-reasons";
 
 // Counts for the hub's Moderation card, so urgent work is visible without
-// opening the queue. The admin +layout.server.ts already gates + sets no-store.
-export const load: PageServerLoad = async () => {
+// opening the queue. Independently enforces admin auth before touching the DB.
+export const load: PageServerLoad = async ({ locals }) => {
+  requirePlatformAdmin(locals);
   const [urgent, pending] = await Promise.all([
     db
       .select({ c: count() })

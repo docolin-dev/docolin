@@ -585,3 +585,68 @@ describe("/signout anonymous fallback", () => {
     }
   });
 });
+
+describe("createAuthHandle fail-closed Cache-Control", () => {
+  const anonDeps: AuthHandleDeps = {
+    authService: {
+      withAuth: () => Promise.resolve({ auth: { user: null } }),
+      saveSession: () => Promise.resolve({}),
+    },
+    findUserByWorkosId: () => Promise.resolve(null),
+  };
+
+  it("sets private, no-store on session-reading GET responses that omit Cache-Control", async () => {
+    const handle = createAuthHandle(anonDeps);
+    const event = makeEvent("GET", "/onboarding");
+    const res = await handle({
+      event: event as never,
+      resolve: () =>
+        Promise.resolve(new Response(null, { status: 302, headers: { location: "/signin" } })),
+    });
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/signin");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+  });
+
+  it("forces private, no-store on unsafe-method responses even if downstream set a public header", async () => {
+    const handle = createAuthHandle(anonDeps);
+    const event = makeEvent("POST", "/dashboard/mcp");
+    const res = await handle({
+      event: event as never,
+      resolve: () =>
+        Promise.resolve(
+          new Response("token", {
+            status: 200,
+            headers: { "cache-control": "public, max-age=0, s-maxage=3600" },
+          }),
+        ),
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+  });
+
+  it("preserves explicit Cache-Control on session-reading GET public shells and sessionless public GETs", async () => {
+    const handle = createAuthHandle(anonDeps);
+    const shellEvent = makeEvent("GET", "/dashboard");
+    const shellRes = await handle({
+      event: shellEvent as never,
+      resolve: () =>
+        Promise.resolve(
+          new Response("shell", {
+            status: 200,
+            headers: { "cache-control": "public, max-age=0, s-maxage=3600" },
+          }),
+        ),
+    });
+    expect(shellRes.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=3600");
+
+    const publicEvent = makeEvent("GET", "/[org=org]/[project]/[...path]");
+    const publicRes = await handle({
+      event: publicEvent as never,
+      resolve: () => Promise.resolve(new Response("doco", { status: 200 })),
+    });
+    expect(publicRes.headers.get("cache-control")).toBeNull();
+  });
+});
