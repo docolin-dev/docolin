@@ -603,6 +603,7 @@
   "doco_var_unfilled_hint": "Klicken, um zum Eingabefeld zu springen.",
   "doco_meta_applies_to": "gilt für",
   "doco_meta_reading_time": "{minutes} Min. Lesezeit",
+  "doco_mobilebar_close": "Schließen ({section})",
   "doco_mobilebar_contents": "Inhalt",
   "doco_mobilebar_nav": "Lesewerkzeuge",
   "doco_mobilebar_search": "Suchen",
