@@ -2716,6 +2716,7 @@ describe("discussion action scoping, row locking, and visibility guards", () => 
     expect(historyInsert?.params).toContain("[redacted by staff]");
 
     // 2. Concurrent hide or cross-thread reply -> FOR NO KEY UPDATE returns 0 rows, zero writes.
+    //    If editReply dropped the discussion_id predicate, the mock returns REPLY_B1_ID and fails.
     const hiddenQueries: RecordedQuery[] = [];
     const handle2 = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
     const { db: txDb2 } = withTrackedTransactions(handle2.db);
@@ -2727,6 +2728,27 @@ describe("discussion action scoping, row locking, and visibility guards", () => 
         q.query.includes("for no key update")
       ) {
         return Promise.resolve(neonJson([[DISC_A_ID]], [{ name: "id", dataTypeID: PG_TEXT }]));
+      }
+      if (q.query.includes('from "discussion_replies"') && q.query.includes("for no key update")) {
+        const scopesToParent =
+          q.query.includes('"discussion_replies"."id" = $1') &&
+          q.query.includes('"discussion_replies"."discussion_id" = $2') &&
+          q.params[0] === REPLY_B1_ID &&
+          q.params[1] === DISC_A_ID;
+        if (!scopesToParent) {
+          return Promise.resolve(
+            neonJson(
+              [[REPLY_B1_ID, USER_A_ID, "foreign reply body", "markdown"]],
+              [
+                { name: "id", dataTypeID: PG_TEXT },
+                { name: "created_by_user_id", dataTypeID: PG_TEXT },
+                { name: "body_text", dataTypeID: PG_TEXT },
+                { name: "body_format", dataTypeID: PG_TEXT },
+              ],
+            ),
+          );
+        }
+        return Promise.resolve(neonJson([], []));
       }
       return Promise.resolve(neonJson([], []));
     };
@@ -2751,6 +2773,11 @@ describe("discussion action scoping, row locking, and visibility guards", () => 
     expect(hiddenQueries.some((q) => q.query.toLowerCase().startsWith("insert"))).toBe(false);
     expect(hiddenQueries.some((q) => q.query.toLowerCase().startsWith("update"))).toBe(false);
     expect(hiddenQueries.every((q) => q.query.includes("for no key update"))).toBe(true);
+    const crossReplyQuery = hiddenQueries.find((q) =>
+      q.query.includes('from "discussion_replies"'),
+    );
+    expect(crossReplyQuery?.query).toContain('"discussion_replies"."discussion_id" = $2');
+    expect(crossReplyQuery?.params.slice(0, 2)).toEqual([REPLY_B1_ID, DISC_A_ID]);
     expect(hiddenQueries[2]?.query).toContain('"discussions"."hidden_at" is null');
   });
 
@@ -3187,7 +3214,26 @@ describe("discussion action scoping, row locking, and visibility guards", () => 
       }
       if (q.query.includes('from "discussion_replies"')) {
         // editReply checks discussion_id = DISC_A_ID -> REPLY_B1_ID returns 0 rows.
+        // If the parent predicate were dropped, returning the foreign reply makes the test fail.
         if (q.query.includes("for no key update")) {
+          const scopesToParent =
+            q.query.includes('"discussion_replies"."id" = $1') &&
+            q.query.includes('"discussion_replies"."discussion_id" = $2') &&
+            q.params[0] === REPLY_B1_ID &&
+            q.params[1] === DISC_A_ID;
+          if (!scopesToParent) {
+            return Promise.resolve(
+              neonJson(
+                [[REPLY_B1_ID, OWNER_ADMIN_ID, "foreign reply body", "markdown"]],
+                [
+                  { name: "id", dataTypeID: PG_TEXT },
+                  { name: "created_by_user_id", dataTypeID: PG_TEXT },
+                  { name: "body_text", dataTypeID: PG_TEXT },
+                  { name: "body_format", dataTypeID: PG_TEXT },
+                ],
+              ),
+            );
+          }
           return Promise.resolve(neonJson([], []));
         }
         // listAffectedEditHistoryTargets for DISC_A_ID
@@ -3368,6 +3414,11 @@ describe("discussion action scoping, row locking, and visibility guards", () => 
     expect(purge.purgedUrls).toContain(
       `https://docolin.com/api/discussions/edits/reply/${REPLY_A2_ID}`,
     );
+    const lockedReplyEdit = queries.find(
+      (q) => q.query.includes('from "discussion_replies"') && q.query.includes("for no key update"),
+    );
+    expect(lockedReplyEdit?.query).toContain('"discussion_replies"."discussion_id" = $2');
+    expect(lockedReplyEdit?.params.slice(0, 2)).toEqual([REPLY_B1_ID, DISC_A_ID]);
     expect(queries.some((q) => q.query.includes('"discussion_replies"."discussion_id"'))).toBe(
       true,
     );
