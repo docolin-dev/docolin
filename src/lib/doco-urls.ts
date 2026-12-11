@@ -380,6 +380,41 @@ export function isCanonicalUuid(value: string): boolean {
   return true;
 }
 
+/** True for a hyphenated 36-character UUID (`8-4-4-4-12`), case-insensitive.
+ *  Used before Postgres `uuid` comparisons so crafted non-UUID form inputs
+ *  fail cleanly with 400/404 instead of throwing PG 22P02. */
+export function isUuid(value: string): boolean {
+  if (value.length !== 36) return false;
+  for (let i = 0; i < 36; i += 1) {
+    const c = value[i];
+    if (i === 8 || i === 13 || i === 18 || i === 23) {
+      if (c !== "-") return false;
+    } else {
+      const isDigit = c >= "0" && c <= "9";
+      const isLowerHex = c >= "a" && c <= "f";
+      const isUpperHex = c >= "A" && c <= "F";
+      if (!isDigit && !isLowerHex && !isUpperHex) return false;
+    }
+  }
+  return true;
+}
+
+/** True for either a 36-char hyphenated UUID or a 32-char unhyphenated hex
+ *  UUID (case-insensitive), matching the URL spellings accepted by public
+ *  UUID-keyed endpoints before Postgres compares against a `uuid` column. */
+export function isPostgresUuid(value: string): boolean {
+  if (isUuid(value)) return true;
+  if (value.length !== 32) return false;
+  for (let i = 0; i < 32; i += 1) {
+    const c = value[i];
+    const isDigit = c >= "0" && c <= "9";
+    const isLowerHex = c >= "a" && c <= "f";
+    const isUpperHex = c >= "A" && c <= "F";
+    if (!isDigit && !isLowerHex && !isUpperHex) return false;
+  }
+  return true;
+}
+
 /** True when `pathname` equals one of the localized canonical pathnames emitted
  *  by our purgers (bare `canonicalBasePath` for `baseLocale`, `/{loc}${canonicalBasePath}`
  *  for non-base locales). Rejects explicit `/en/...` and non-canonical encodings. */

@@ -3,7 +3,13 @@ import type { Actions, PageServerLoad } from "./$types";
 import { getDocoHeader, resolveDocoIdentity, resolveProjectBySlug } from "$lib/server/doco-resolve";
 import { createDiscussion, notifyMentions } from "$lib/server/discussions";
 import { LIMITS, isRequestBodyTooLarge } from "$lib/limits";
-import { discussionRef, discussionUrls, rebuildPathInSource } from "$lib/doco-urls";
+import {
+  discussionRef,
+  discussionUrls,
+  encodeDocoUrlPath,
+  pathFromSourcePath,
+  rebuildPathInSource,
+} from "$lib/doco-urls";
 import { purgeCacheUrls } from "$lib/sync/cache-purge";
 import { localizeHref } from "$paraglide/runtime";
 
@@ -83,7 +89,12 @@ export const actions = {
       userId: locals.dbUser.id,
     });
 
-    const threadUrl = `${discussionsPath}/${discussionRef(number, title)}`;
+    const canonicalPath = pathFromSourcePath(
+      docoIdRow.pathInSource ?? rebuildPathInSource(params.path, proj.subpath),
+      proj.subpath,
+    );
+    const ref = discussionRef(number, title);
+    const threadUrl = `/${proj.orgSlug}/${proj.projectSlug}/${encodeDocoUrlPath(canonicalPath)}/discussions/${encodeURIComponent(ref)}`;
     // New thread appears in the (cached) list; purge it. Best-effort, like the
     // @mention fan-out (title counts too: "see @alice's question" headlines).
     platform?.context.waitUntil(
@@ -98,7 +109,7 @@ export const actions = {
           discussionUrls({
             orgSlug: proj.orgSlug,
             projectSlug: proj.projectSlug,
-            pathFromProjectRoot: params.path,
+            pathFromProjectRoot: canonicalPath,
           }),
         ),
       ]),

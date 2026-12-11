@@ -1064,6 +1064,7 @@
   "admin_moderation_redact_help": "Edit out the offending content and keep the rest. The original is destroyed; this redacted version stays visible.",
   "admin_moderation_redact_save": "Save redaction",
   "admin_moderation_redact_cancel": "Cancel",
+  "admin_moderation_redact_stale": "This content was edited while you had it open. Reload the queue to review the latest body and its edit history before redacting.",
   "admin_moderation_action_dismiss": "Dismiss",
   "admin_moderation_action_hide": "Hide",
   "admin_moderation_action_unhide": "Unhide",

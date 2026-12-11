@@ -12,6 +12,7 @@ import {
   listPendingDeletionRequests,
   listRecentActions,
 } from "$lib/server/moderation-review";
+import { purgeCacheUrls } from "$lib/sync/cache-purge";
 import type { ModerationTargetType } from "$lib/moderation-reasons";
 
 // Platform-admin moderation queue: open reports (grouped per target) plus
@@ -47,6 +48,12 @@ function parseTargetType(raw: string): ModerationTargetType | null {
   return null;
 }
 
+function schedulePurge(platform: App.Platform | undefined, purgeUrls?: string[]): void {
+  if (purgeUrls !== undefined && purgeUrls.length > 0) {
+    platform?.context.waitUntil(purgeCacheUrls(purgeUrls));
+  }
+}
+
 export const actions = {
   dismiss: async ({ request, locals }) => {
     if (!locals.dbUser?.isPlatformAdmin) return fail(403, { error: "forbidden" });
@@ -63,7 +70,7 @@ export const actions = {
     return res.ok ? { ok: true } : fail(404, { error: res.reason });
   },
 
-  hide: async ({ request, locals }) => {
+  hide: async ({ request, locals, platform }) => {
     if (!locals.dbUser?.isPlatformAdmin) return fail(403, { error: "forbidden" });
     const form = await request.formData();
     const targetType = parseTargetType(fieldStr(form, "targetType"));
@@ -75,18 +82,26 @@ export const actions = {
       actorUserId: locals.dbUser.id,
       notes: fieldStr(form, "notes").trim(),
     });
-    return res.ok
-      ? { ok: true }
-      : fail(res.reason === "unsupported" ? 400 : 404, { error: res.reason });
+    if (!res.ok) {
+      return fail(res.reason === "unsupported" ? 400 : 404, { error: res.reason });
+    }
+    schedulePurge(platform, res.purgeUrls);
+    return { ok: true };
   },
 
-  redact: async ({ request, locals }) => {
+  redact: async ({ request, locals, platform }) => {
     if (!locals.dbUser?.isPlatformAdmin) return fail(403, { error: "forbidden" });
     const form = await request.formData();
     const targetType = parseTargetType(fieldStr(form, "targetType"));
     const targetId = fieldStr(form, "targetId");
     const newBody = fieldStr(form, "newBody").trim();
-    if (targetType === null || targetId.length === 0 || newBody.length === 0) {
+    const expectedRevision = fieldStr(form, "expectedRevision").trim();
+    if (
+      targetType === null ||
+      targetId.length === 0 ||
+      newBody.length === 0 ||
+      expectedRevision.length === 0
+    ) {
       return fail(400, { error: "generic" });
     }
     const res = await adminRedact({
@@ -94,14 +109,18 @@ export const actions = {
       targetId,
       actorUserId: locals.dbUser.id,
       newBody,
+      expectedRevision,
       notes: fieldStr(form, "notes").trim(),
     });
-    return res.ok
-      ? { ok: true }
-      : fail(res.reason === "unsupported" ? 400 : 404, { error: res.reason });
+    if (!res.ok) {
+      const status = res.reason === "stale" ? 409 : res.reason === "unsupported" ? 400 : 404;
+      return fail(status, { error: res.reason, action: "redact", targetId });
+    }
+    schedulePurge(platform, res.purgeUrls);
+    return { ok: true };
   },
 
-  unhide: async ({ request, locals }) => {
+  unhide: async ({ request, locals, platform }) => {
     if (!locals.dbUser?.isPlatformAdmin) return fail(403, { error: "forbidden" });
     const form = await request.formData();
     const targetType = parseTargetType(fieldStr(form, "targetType"));
@@ -113,9 +132,11 @@ export const actions = {
       actorUserId: locals.dbUser.id,
       notes: fieldStr(form, "notes").trim(),
     });
-    return res.ok
-      ? { ok: true }
-      : fail(res.reason === "unsupported" ? 400 : 404, { error: res.reason });
+    if (!res.ok) {
+      return fail(res.reason === "unsupported" ? 400 : 404, { error: res.reason });
+    }
+    schedulePurge(platform, res.purgeUrls);
+    return { ok: true };
   },
 
   approve: async ({ request, locals }) => {
@@ -131,7 +152,7 @@ export const actions = {
     return res.ok ? { ok: true } : fail(404, { error: res.reason });
   },
 
-  deny: async ({ request, locals }) => {
+  deny: async ({ request, locals, platform }) => {
     if (!locals.dbUser?.isPlatformAdmin) return fail(403, { error: "forbidden" });
     const form = await request.formData();
     const requestId = fieldStr(form, "requestId");
@@ -141,6 +162,8 @@ export const actions = {
       actorUserId: locals.dbUser.id,
       notes: fieldStr(form, "notes").trim(),
     });
-    return res.ok ? { ok: true } : fail(404, { error: res.reason });
+    if (!res.ok) return fail(404, { error: res.reason });
+    schedulePurge(platform, res.purgeUrls);
+    return { ok: true };
   },
 } satisfies Actions;

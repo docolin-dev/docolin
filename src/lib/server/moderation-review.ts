@@ -1,5 +1,6 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, ne, or, sql } from "drizzle-orm";
 import { db } from "$lib/server/db";
+import { contentRowIsVisible } from "$lib/server/discussions";
 import {
   deletionRequests,
   discussionEdits,
@@ -18,12 +19,21 @@ import {
 } from "$lib/server/db/schema";
 import {
   hideContent,
+  listAffectedEditHistoryTargets,
   redactContent,
+  resolveTarget,
   unhideContent,
   type ModerationTargetType,
+  type ResolvedTarget,
 } from "$lib/server/moderation";
 import { REASON_SEVERITY_ORDER } from "$lib/moderation-reasons";
-import { discussionRef, pathFromSourcePath } from "$lib/doco-urls";
+import {
+  discussionEditHistoryUrl,
+  discussionRef,
+  discussionUrls,
+  isUuid,
+  pathFromSourcePath,
+} from "$lib/doco-urls";
 
 // Review side of moderation: the admin queue's read queries and the actions an
 // admin takes (dismiss, hide, redact, approve / deny a deletion request). The
@@ -32,13 +42,15 @@ import { discussionRef, pathFromSourcePath } from "$lib/doco-urls";
 // hidden content the public can't see.
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type DbClient = typeof db | Tx;
 
 // Public path (no locale prefix; localized in the page) for the doco a target
 // belongs to. Null when the doco lost its git source (path can't be rebuilt).
 async function docoLocation(
   docoId: string,
+  client: DbClient = db,
 ): Promise<{ orgSlug: string; projectSlug: string; pathFromProjectRoot: string } | null> {
-  const r = await db
+  const r = await client
     .select({
       orgSlug: orgs.slug,
       projectSlug: projects.slug,
@@ -61,10 +73,41 @@ async function docoLocation(
   };
 }
 
+// Computes a revision digest over the content shown to platform staff in the
+// moderation queue. Uses `redactedAt` and (for live posts/replies) the
+// append-only edit-history count instead of `updatedAt`, so unrelated thread
+// activity (new replies, status changes) never triggers false 409s while every
+// author edit (including A -> B -> A) and every staff redaction advances the
+// token.
+export async function computeRevisionToken(args: {
+  bodyText: string;
+  redactedAt: Date | null;
+  editCount?: number;
+}): Promise<string> {
+  const payload = [
+    args.redactedAt !== null ? args.redactedAt.toISOString() : "",
+    args.editCount !== undefined ? String(args.editCount) : "",
+    args.bodyText,
+  ].join("\0");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Correlated edit-history counts shared between queue reads and locked
+// redaction rereads. Using eq() inside sql`` keeps both column references
+// table-qualified even in single-table selects (where raw column interpolation
+// drops the outer table qualifier and would bind both columns to the edit table).
+const discussionEditCountSql = sql<number>`(select count(*)::int from ${discussionEdits} where ${eq(discussionEdits.discussionId, discussions.id)})`;
+const replyEditCountSql = sql<number>`(select count(*)::int from ${discussionReplyEdits} where ${eq(discussionReplyEdits.discussionReplyId, discussionReplies.id)})`;
+
 export interface TargetView {
   // Original body, shown to the admin (the public read path can't, when hidden).
   // Empty for version targets (the doco body isn't pulled into the queue).
   bodyText: string;
+  // Digest of the exact content revision shown to the admin; submitted back on
+  // privacy redaction so a concurrent author edit cannot slip an unredacted
+  // revision into edit history while staff submits a stale redaction.
+  revisionToken: string;
   isRedacted: boolean;
   isHidden: boolean;
   authorUserId: string | null;
@@ -86,6 +129,7 @@ export async function resolveTargetView(
   targetType: ModerationTargetType,
   targetId: string,
 ): Promise<TargetView | null> {
+  if (!isUuid(targetId)) return null;
   switch (targetType) {
     case "discussion": {
       const r = await db
@@ -94,6 +138,8 @@ export async function resolveTargetView(
           number: discussions.number,
           title: discussions.title,
           bodyText: discussions.bodyText,
+          redactedAt: discussions.redactedAt,
+          editCount: discussionEditCountSql,
           isRedacted: discussions.isRedacted,
           hiddenAt: discussions.hiddenAt,
           author: discussions.createdByUserId,
@@ -111,6 +157,11 @@ export async function resolveTargetView(
       const authorDeleted = r[0].deletedAt !== null;
       return {
         bodyText: r[0].bodyText,
+        revisionToken: await computeRevisionToken({
+          bodyText: r[0].bodyText,
+          redactedAt: r[0].redactedAt,
+          editCount: r[0].editCount,
+        }),
         isRedacted: r[0].isRedacted,
         isHidden: r[0].hiddenAt !== null,
         authorUserId: r[0].author,
@@ -130,6 +181,8 @@ export async function resolveTargetView(
           number: discussions.number,
           title: discussions.title,
           bodyText: discussionReplies.bodyText,
+          redactedAt: discussionReplies.redactedAt,
+          editCount: replyEditCountSql,
           isRedacted: discussionReplies.isRedacted,
           hiddenAt: discussionReplies.hiddenAt,
           author: discussionReplies.createdByUserId,
@@ -148,6 +201,11 @@ export async function resolveTargetView(
       const authorDeleted = r[0].deletedAt !== null;
       return {
         bodyText: r[0].bodyText,
+        revisionToken: await computeRevisionToken({
+          bodyText: r[0].bodyText,
+          redactedAt: r[0].redactedAt,
+          editCount: r[0].editCount,
+        }),
         isRedacted: r[0].isRedacted,
         isHidden: r[0].hiddenAt !== null,
         authorUserId: r[0].author,
@@ -179,6 +237,7 @@ export async function resolveTargetView(
       const authorDeleted = r[0].deletedAt !== null;
       return {
         bodyText: "",
+        revisionToken: "",
         isRedacted: false,
         isHidden: false,
         authorUserId: r[0].author,
@@ -196,6 +255,7 @@ export async function resolveTargetView(
           number: discussions.number,
           title: discussions.title,
           bodyText: discussionEdits.priorBodyText,
+          redactedAt: discussionEdits.redactedAt,
           isRedacted: discussionEdits.isRedacted,
           hiddenAt: discussionEdits.hiddenAt,
           author: discussionEdits.editedByUserId,
@@ -214,6 +274,10 @@ export async function resolveTargetView(
       const authorDeleted = r[0].deletedAt !== null;
       return {
         bodyText: r[0].bodyText,
+        revisionToken: await computeRevisionToken({
+          bodyText: r[0].bodyText,
+          redactedAt: r[0].redactedAt,
+        }),
         isRedacted: r[0].isRedacted,
         isHidden: r[0].hiddenAt !== null,
         authorUserId: r[0].author,
@@ -234,6 +298,7 @@ export async function resolveTargetView(
           title: discussions.title,
           replyId: discussionReplyEdits.discussionReplyId,
           bodyText: discussionReplyEdits.priorBodyText,
+          redactedAt: discussionReplyEdits.redactedAt,
           isRedacted: discussionReplyEdits.isRedacted,
           hiddenAt: discussionReplyEdits.hiddenAt,
           author: discussionReplyEdits.editedByUserId,
@@ -256,6 +321,10 @@ export async function resolveTargetView(
       const authorDeleted = r[0].deletedAt !== null;
       return {
         bodyText: r[0].bodyText,
+        revisionToken: await computeRevisionToken({
+          bodyText: r[0].bodyText,
+          redactedAt: r[0].redactedAt,
+        }),
         isRedacted: r[0].isRedacted,
         isHidden: r[0].hiddenAt !== null,
         authorUserId: r[0].author,
@@ -507,7 +576,162 @@ async function resolveTargetReports(
   );
 }
 
-export type AdminActionResult = { ok: true } | { ok: false; reason: "not_found" | "unsupported" };
+export type AdminActionResult =
+  | { ok: true; purgeUrls?: string[] }
+  | { ok: false; reason: "not_found" | "unsupported" | "stale" };
+
+// Computes the current revision token inside an already-locked redaction
+// transaction (after `resolveTarget(..., { tx, lockForUpdate: true })` locked
+// the parent chain in D -> R -> E order), so a concurrent author edit cannot
+// archive unredacted text into public edit history while a stale redaction
+// overwrites the newer body.
+async function loadLockedRevisionToken(
+  tx: Tx,
+  targetType: Exclude<ModerationTargetType, "version">,
+  targetId: string,
+): Promise<string | null> {
+  switch (targetType) {
+    case "discussion": {
+      const r = await tx
+        .select({
+          bodyText: discussions.bodyText,
+          redactedAt: discussions.redactedAt,
+          editCount: discussionEditCountSql,
+        })
+        .from(discussions)
+        .where(eq(discussions.id, targetId))
+        .limit(1);
+      return r[0]
+        ? computeRevisionToken({
+            bodyText: r[0].bodyText,
+            redactedAt: r[0].redactedAt,
+            editCount: r[0].editCount,
+          })
+        : null;
+    }
+    case "discussion_reply": {
+      const r = await tx
+        .select({
+          bodyText: discussionReplies.bodyText,
+          redactedAt: discussionReplies.redactedAt,
+          editCount: replyEditCountSql,
+        })
+        .from(discussionReplies)
+        .where(eq(discussionReplies.id, targetId))
+        .limit(1);
+      return r[0]
+        ? computeRevisionToken({
+            bodyText: r[0].bodyText,
+            redactedAt: r[0].redactedAt,
+            editCount: r[0].editCount,
+          })
+        : null;
+    }
+    case "discussion_edit": {
+      const r = await tx
+        .select({
+          bodyText: discussionEdits.priorBodyText,
+          redactedAt: discussionEdits.redactedAt,
+        })
+        .from(discussionEdits)
+        .where(eq(discussionEdits.id, targetId))
+        .limit(1);
+      return r[0]
+        ? computeRevisionToken({
+            bodyText: r[0].bodyText,
+            redactedAt: r[0].redactedAt,
+          })
+        : null;
+    }
+    case "discussion_reply_edit": {
+      const r = await tx
+        .select({
+          bodyText: discussionReplyEdits.priorBodyText,
+          redactedAt: discussionReplyEdits.redactedAt,
+        })
+        .from(discussionReplyEdits)
+        .where(eq(discussionReplyEdits.id, targetId))
+        .limit(1);
+      return r[0]
+        ? computeRevisionToken({
+            bodyText: r[0].bodyText,
+            redactedAt: r[0].redactedAt,
+          })
+        : null;
+    }
+  }
+}
+
+// Closes any pending user/org-mod deletion requests on the target inside the
+// staff mutation transaction (after the parent-first target lock is held), so a
+// pending request can never outlive a direct staff hide, unhide, or redaction.
+async function supersedePendingDeletionRequests(
+  tx: Tx,
+  args: {
+    targetType: Exclude<ModerationTargetType, "version">;
+    targetId: string;
+    actorUserId: string;
+    status: "approved" | "denied";
+    notes: string;
+    defaultNotes: string;
+  },
+): Promise<void> {
+  const now = new Date();
+  await tx
+    .update(deletionRequests)
+    .set({
+      status: args.status,
+      resolvedByUserId: args.actorUserId,
+      resolvedAt: now,
+      resolutionNotes: args.notes.length > 0 ? args.notes : args.defaultNotes,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(deletionRequests.targetType, args.targetType),
+        eq(deletionRequests.targetId, args.targetId),
+        eq(deletionRequests.status, "pending"),
+      ),
+    );
+}
+
+// Builds the public edge-cache URLs affected when an admin hides, unhides, or
+// redacts a discussion target: thread page, discussion list, raw views, and
+// edit-history endpoints (including dependent reply edit histories when a
+// discussion itself changes visibility). Runs inside the mutation transaction
+// using the already-locked ResolvedTarget so concurrent renames cannot slip a
+// new slug past the purge and a lookup failure rolls back atomically.
+async function moderationPurgeUrls(
+  tx: Tx,
+  targetType: ModerationTargetType,
+  resolved: ResolvedTarget | null,
+): Promise<string[]> {
+  if (targetType === "version") return [];
+  if (resolved?.discussionId === undefined || resolved.discussionId === null) return [];
+  const loc = await docoLocation(resolved.docoId, tx);
+  const editTargets = await listAffectedEditHistoryTargets(targetType, resolved, tx);
+  const urls: string[] = [];
+  if (loc !== null && resolved.discussionRef !== undefined) {
+    const ref = discussionRef(resolved.discussionRef.number, resolved.discussionRef.title);
+    urls.push(
+      ...discussionUrls({
+        orgSlug: loc.orgSlug,
+        projectSlug: loc.projectSlug,
+        pathFromProjectRoot: loc.pathFromProjectRoot,
+        ref,
+      }),
+      ...discussionUrls({
+        orgSlug: loc.orgSlug,
+        projectSlug: loc.projectSlug,
+        pathFromProjectRoot: loc.pathFromProjectRoot,
+      }),
+    );
+  }
+  for (const target of editTargets) {
+    urls.push(discussionEditHistoryUrl(target.kind, target.id));
+  }
+  return urls;
+}
 
 // The reason recorded for an admin action is the most severe reason the target
 // was reported for, so the admin never re-picks what reporters already said.
@@ -564,7 +788,10 @@ export async function dismissReports(args: {
 }
 
 // Hide a target (admin-direct, e.g. acting on reports) and close out its
-// reports. Versions have no hide path yet.
+// reports. Locks the parent discussion chain first (D -> R -> E) so concurrent
+// renames serialize against purge-key capture, and supersedes any pending
+// user/org-mod deletion requests on the same target so a later denial cannot
+// reverse a staff hide. Versions have no hide path yet.
 export async function adminHide(args: {
   targetType: ModerationTargetType;
   targetId: string;
@@ -572,16 +799,27 @@ export async function adminHide(args: {
   notes: string;
 }): Promise<AdminActionResult> {
   if (args.targetType === "version") return { ok: false, reason: "unsupported" };
-  const view = await resolveTargetView(args.targetType, args.targetId);
+  const targetType = args.targetType;
+  const view = await resolveTargetView(targetType, args.targetId);
   if (view === null) return { ok: false, reason: "not_found" };
-  const reason = await mostSevereOpenReason(args.targetType, args.targetId);
-  await db.transaction(async (tx) => {
-    await hideContent(tx, args.targetType, args.targetId, args.actorUserId, reason);
+  const reason = await mostSevereOpenReason(targetType, args.targetId);
+  return db.transaction(async (tx): Promise<AdminActionResult> => {
+    const locked = await resolveTarget(targetType, args.targetId, { tx, lockForUpdate: true });
+    if (locked === null) return { ok: false, reason: "not_found" };
+    await hideContent(tx, targetType, locked.id, args.actorUserId, reason);
+    await supersedePendingDeletionRequests(tx, {
+      targetType,
+      targetId: locked.id,
+      actorUserId: args.actorUserId,
+      status: "approved",
+      notes: args.notes,
+      defaultNotes: "Superseded by staff hide",
+    });
     await tx.insert(moderationActions).values({
       actorUserId: args.actorUserId,
       actionType: "hidden",
-      targetType: args.targetType,
-      targetId: args.targetId,
+      targetType,
+      targetId: locked.id,
       reason,
       notes: args.notes.length > 0 ? args.notes : null,
     });
@@ -596,24 +834,27 @@ export async function adminHide(args: {
           view.url,
         ),
         linkUrl: view.url,
-        relatedRecordId: args.targetId,
+        relatedRecordId: locked.id,
       });
     }
     await resolveTargetReports(
       tx,
-      args.targetType,
-      args.targetId,
+      targetType,
+      locked.id,
       args.actorUserId,
       "hidden",
       args.notes,
       view.url,
     );
+    const purgeUrls = await moderationPurgeUrls(tx, targetType, locked);
+    return { ok: true, purgeUrls };
   });
-  return { ok: true };
 }
 
 // Reverse a hide (the hide was a mistake, or the report didn't warrant it). The
-// content reappears and the target's reports are closed out as no-action.
+// content reappears, pending deletion requests on the target are superseded as
+// denied so they cannot later approve or unhide a newer request, and open
+// reports are closed out as no-action.
 export async function adminUnhide(args: {
   targetType: ModerationTargetType;
   targetId: string;
@@ -621,15 +862,26 @@ export async function adminUnhide(args: {
   notes: string;
 }): Promise<AdminActionResult> {
   if (args.targetType === "version") return { ok: false, reason: "unsupported" };
-  const view = await resolveTargetView(args.targetType, args.targetId);
+  const targetType = args.targetType;
+  const view = await resolveTargetView(targetType, args.targetId);
   if (view === null) return { ok: false, reason: "not_found" };
-  await db.transaction(async (tx) => {
-    await unhideContent(tx, args.targetType, args.targetId);
+  return db.transaction(async (tx): Promise<AdminActionResult> => {
+    const locked = await resolveTarget(targetType, args.targetId, { tx, lockForUpdate: true });
+    if (locked === null) return { ok: false, reason: "not_found" };
+    await unhideContent(tx, targetType, locked.id);
+    await supersedePendingDeletionRequests(tx, {
+      targetType,
+      targetId: locked.id,
+      actorUserId: args.actorUserId,
+      status: "denied",
+      notes: args.notes,
+      defaultNotes: "Superseded by staff unhide",
+    });
     await tx.insert(moderationActions).values({
       actorUserId: args.actorUserId,
       actionType: "unhidden",
-      targetType: args.targetType,
-      targetId: args.targetId,
+      targetType,
+      targetId: locked.id,
       notes: args.notes.length > 0 ? args.notes : null,
     });
     if (view.authorUserId !== null) {
@@ -643,43 +895,67 @@ export async function adminUnhide(args: {
           view.url,
         ),
         linkUrl: view.url,
-        relatedRecordId: args.targetId,
+        relatedRecordId: locked.id,
       });
     }
     await resolveTargetReports(
       tx,
-      args.targetType,
-      args.targetId,
+      targetType,
+      locked.id,
       args.actorUserId,
       "no_action",
       args.notes,
       view.url,
     );
+    const purgeUrls = await moderationPurgeUrls(tx, targetType, locked);
+    return { ok: true, purgeUrls };
   });
-  return { ok: true };
 }
 
 // Privacy redaction: destroy the original and close out reports. Irreversible.
+// Locks the parent chain first (D -> R -> E) via `resolveTarget`, verifies
+// `expectedRevision` before writing so a concurrent author edit cannot archive
+// unredacted text into public edit history while a stale redaction overwrites
+// the newer body, and supersedes pending deletion requests because redaction
+// clears any prior hide and makes the scrubbed content visible.
 export async function adminRedact(args: {
   targetType: ModerationTargetType;
   targetId: string;
   actorUserId: string;
   // The admin-edited replacement body (offending part scrubbed, rest preserved).
   newBody: string;
+  // Revision token from TargetView when staff opened the redaction form.
+  expectedRevision: string;
   notes: string;
 }): Promise<AdminActionResult> {
   if (args.targetType === "version") return { ok: false, reason: "unsupported" };
-  const view = await resolveTargetView(args.targetType, args.targetId);
+  const targetType = args.targetType;
+  const view = await resolveTargetView(targetType, args.targetId);
   if (view === null) return { ok: false, reason: "not_found" };
-  const reason = await mostSevereOpenReason(args.targetType, args.targetId);
-  await db.transaction(async (tx) => {
-    await redactContent(tx, args.targetType, args.targetId, args.actorUserId, reason, args.newBody);
+  const reason = await mostSevereOpenReason(targetType, args.targetId);
+  return db.transaction(async (tx): Promise<AdminActionResult> => {
+    const locked = await resolveTarget(targetType, args.targetId, { tx, lockForUpdate: true });
+    if (locked === null) return { ok: false, reason: "not_found" };
+    const currentRevision = await loadLockedRevisionToken(tx, targetType, locked.id);
+    if (currentRevision === null) return { ok: false, reason: "not_found" };
+    if (args.expectedRevision.length === 0 || currentRevision !== args.expectedRevision) {
+      return { ok: false, reason: "stale" };
+    }
+    await redactContent(tx, targetType, locked.id, args.actorUserId, reason, args.newBody);
+    await supersedePendingDeletionRequests(tx, {
+      targetType,
+      targetId: locked.id,
+      actorUserId: args.actorUserId,
+      status: "denied",
+      notes: args.notes,
+      defaultNotes: "Superseded by staff redaction",
+    });
     // No original content in the audit row, by policy.
     await tx.insert(moderationActions).values({
       actorUserId: args.actorUserId,
       actionType: "redacted",
-      targetType: args.targetType,
-      targetId: args.targetId,
+      targetType,
+      targetId: locked.id,
       reason,
       notes: args.notes.length > 0 ? args.notes : null,
     });
@@ -694,23 +970,112 @@ export async function adminRedact(args: {
           view.url,
         ),
         linkUrl: view.url,
-        relatedRecordId: args.targetId,
+        relatedRecordId: locked.id,
       });
     }
     await resolveTargetReports(
       tx,
-      args.targetType,
-      args.targetId,
+      targetType,
+      locked.id,
       args.actorUserId,
       "redacted",
       args.notes,
       view.url,
     );
+    const purgeUrls = await moderationPurgeUrls(tx, targetType, locked);
+    return { ok: true, purgeUrls };
   });
-  return { ok: true };
+}
+
+function targetIsCurrentlyHidden(locked: ResolvedTarget): boolean {
+  const hide = locked.targetHide;
+  const hiddenAt = hide?.hiddenAt ?? null;
+  if (hide === undefined || hiddenAt === null) return false;
+  return !contentRowIsVisible({ hiddenAt, hiddenUntil: hide.hiddenUntil });
+}
+
+const LEGACY_HIDE_TIMESTAMP_SKEW_MS = 60_000;
+const LEGACY_OVERLAP_LOOKBACK_MS = 5 * 60_000;
+
+// Verifies that the target's active hide still belongs to this deletion request.
+// Post-upgrade filings stamp the exact same `now` onto both
+// `deletion_requests.created_at` and the target's `hidden_at`, so they match on
+// the fast path with zero extra queries. Pre-upgrade filings used DB
+// `defaultNow()` (transaction start) for `deletion_requests.created_at` and
+// application `new Date()` for `hidden_at`; for those rows, accept a bounded
+// skew window only when requester, reason, and permanent hide state match, no
+// other pending or overlap-window deletion request exists for the target, and
+// no overlap-window staff hide or later state-changing moderation action ran on
+// the target.
+async function hideMatchesRequest(
+  tx: Tx,
+  requestId: string,
+  locked: ResolvedTarget,
+  req: PendingRequest,
+): Promise<boolean> {
+  if (!targetIsCurrentlyHidden(locked)) return false;
+  const hide = locked.targetHide;
+  const hiddenAt = hide?.hiddenAt ?? null;
+  if (hide === undefined || hiddenAt === null) return false;
+  if (
+    hide.hiddenUntil !== null ||
+    hide.hiddenByUserId !== req.requestedByUserId ||
+    hide.hiddenReason !== req.reason
+  ) {
+    return false;
+  }
+  if (hiddenAt.getTime() === req.createdAt.getTime()) return true;
+  if (Math.abs(hiddenAt.getTime() - req.createdAt.getTime()) > LEGACY_HIDE_TIMESTAMP_SKEW_MS) {
+    return false;
+  }
+  const overlapFloor = new Date(
+    Math.min(req.createdAt.getTime(), hiddenAt.getTime()) - LEGACY_OVERLAP_LOOKBACK_MS,
+  );
+  const competingReq = await tx
+    .select({ id: deletionRequests.id })
+    .from(deletionRequests)
+    .where(
+      and(
+        eq(deletionRequests.targetType, req.targetType),
+        eq(deletionRequests.targetId, locked.id),
+        ne(deletionRequests.id, requestId),
+        or(eq(deletionRequests.status, "pending"), gte(deletionRequests.createdAt, overlapFloor)),
+      ),
+    )
+    .limit(1);
+  if (competingReq.length > 0) return false;
+  const competingAction = await tx
+    .select({ id: moderationActions.id })
+    .from(moderationActions)
+    .where(
+      and(
+        eq(moderationActions.targetType, req.targetType),
+        eq(moderationActions.targetId, locked.id),
+        or(
+          and(
+            eq(moderationActions.actionType, "hidden"),
+            gte(moderationActions.createdAt, overlapFloor),
+          ),
+          and(
+            inArray(moderationActions.actionType, [
+              "unhidden",
+              "redacted",
+              "approved_deletion",
+              "denied_deletion",
+              "hard_deleted",
+            ]),
+            gte(moderationActions.createdAt, req.createdAt),
+          ),
+        ),
+      ),
+    )
+    .limit(1);
+  return competingAction.length === 0;
 }
 
 // Approve a deletion request: the content stays hidden (filing already hid it).
+// Locks the target parent-first (matching denyDeletion and staff mutations) and
+// verifies the request's hide is still active before confirming removal.
 export async function approveDeletion(args: {
   requestId: string;
   actorUserId: string;
@@ -719,8 +1084,32 @@ export async function approveDeletion(args: {
   const req = await loadPendingRequest(args.requestId);
   if (req === null) return { ok: false, reason: "not_found" };
   const view = await resolveTargetView(req.targetType, req.targetId);
-  await db.transaction(async (tx) => {
-    await resolveRequest(tx, args.requestId, "approved", args.actorUserId, args.notes);
+  return db.transaction(async (tx): Promise<AdminActionResult> => {
+    if (req.targetType !== "version") {
+      const locked = await resolveTarget(req.targetType, req.targetId, {
+        tx,
+        lockForUpdate: true,
+      });
+      if (locked === null) return { ok: false, reason: "not_found" };
+      if (!(await hideMatchesRequest(tx, args.requestId, locked, req))) {
+        await resolveRequest(
+          tx,
+          args.requestId,
+          targetIsCurrentlyHidden(locked) ? "approved" : "denied",
+          args.actorUserId,
+          "Superseded: target hide no longer matches request",
+        );
+        return { ok: false, reason: "not_found" };
+      }
+    }
+    const claimed = await resolveRequest(
+      tx,
+      args.requestId,
+      "approved",
+      args.actorUserId,
+      args.notes,
+    );
+    if (!claimed) return { ok: false, reason: "not_found" };
     await tx.insert(moderationActions).values({
       actorUserId: args.actorUserId,
       actionType: "approved_deletion",
@@ -742,11 +1131,15 @@ export async function approveDeletion(args: {
       linkUrl: view?.url ?? null,
       relatedRecordId: args.requestId,
     });
+    return { ok: true };
   });
-  return { ok: true };
 }
 
-// Deny a deletion request: reverse the hide that filing put in place.
+// Deny a deletion request: reverse the hide that filing put in place. Locks the
+// target row parent-first (matching fileDeletionRequest and staff mutations),
+// verifies the target's active hide still belongs to this request, and then
+// atomically claims the pending status so a concurrent staff hide, newer
+// deletion request, or second reviewer cannot be reversed or double-resolved.
 export async function denyDeletion(args: {
   requestId: string;
   actorUserId: string;
@@ -755,14 +1148,36 @@ export async function denyDeletion(args: {
   const req = await loadPendingRequest(args.requestId);
   if (req === null) return { ok: false, reason: "not_found" };
   const view = await resolveTargetView(req.targetType, req.targetId);
-  await db.transaction(async (tx) => {
-    await resolveRequest(tx, args.requestId, "denied", args.actorUserId, args.notes);
-    await unhideContent(tx, req.targetType, req.targetId);
+  return db.transaction(async (tx): Promise<AdminActionResult> => {
+    let locked: ResolvedTarget | null = null;
+    if (req.targetType !== "version") {
+      locked = await resolveTarget(req.targetType, req.targetId, { tx, lockForUpdate: true });
+      if (locked === null) return { ok: false, reason: "not_found" };
+      if (!(await hideMatchesRequest(tx, args.requestId, locked, req))) {
+        await resolveRequest(
+          tx,
+          args.requestId,
+          targetIsCurrentlyHidden(locked) ? "approved" : "denied",
+          args.actorUserId,
+          "Superseded: target hide no longer matches request",
+        );
+        return { ok: false, reason: "not_found" };
+      }
+    }
+    const claimed = await resolveRequest(
+      tx,
+      args.requestId,
+      "denied",
+      args.actorUserId,
+      args.notes,
+    );
+    if (!claimed) return { ok: false, reason: "not_found" };
+    await unhideContent(tx, req.targetType, locked?.id ?? req.targetId);
     await tx.insert(moderationActions).values({
       actorUserId: args.actorUserId,
       actionType: "denied_deletion",
       targetType: req.targetType,
-      targetId: req.targetId,
+      targetId: locked?.id ?? req.targetId,
       relatedRequestId: args.requestId,
       reason: req.reason,
       notes: args.notes.length > 0 ? args.notes : null,
@@ -780,8 +1195,9 @@ export async function denyDeletion(args: {
       linkUrl: view?.url ?? null,
       relatedRecordId: args.requestId,
     });
+    const purgeUrls = await moderationPurgeUrls(tx, req.targetType, locked);
+    return { ok: true, purgeUrls };
   });
-  return { ok: true };
 }
 
 interface PendingRequest {
@@ -789,9 +1205,11 @@ interface PendingRequest {
   targetId: string;
   reason: string;
   requestedByUserId: string;
+  createdAt: Date;
 }
 
 async function loadPendingRequest(requestId: string): Promise<PendingRequest | null> {
+  if (!isUuid(requestId)) return null;
   const r = await db
     .select({
       targetType: deletionRequests.targetType,
@@ -799,6 +1217,7 @@ async function loadPendingRequest(requestId: string): Promise<PendingRequest | n
       reason: deletionRequests.reason,
       requestedByUserId: deletionRequests.requestedByUserId,
       status: deletionRequests.status,
+      createdAt: deletionRequests.createdAt,
     })
     .from(deletionRequests)
     .where(eq(deletionRequests.id, requestId))
@@ -811,6 +1230,7 @@ async function loadPendingRequest(requestId: string): Promise<PendingRequest | n
     targetId: row.targetId,
     reason: row.reason,
     requestedByUserId: row.requestedByUserId,
+    createdAt: row.createdAt,
   };
 }
 
@@ -820,8 +1240,8 @@ async function resolveRequest(
   status: "approved" | "denied",
   actorUserId: string,
   notes: string,
-): Promise<void> {
-  await tx
+): Promise<boolean> {
+  const updated = await tx
     .update(deletionRequests)
     .set({
       status,
@@ -830,5 +1250,7 @@ async function resolveRequest(
       resolutionNotes: notes.length > 0 ? notes : null,
       updatedAt: new Date(),
     })
-    .where(eq(deletionRequests.id, requestId));
+    .where(and(eq(deletionRequests.id, requestId), eq(deletionRequests.status, "pending")))
+    .returning({ id: deletionRequests.id });
+  return updated.length > 0;
 }
