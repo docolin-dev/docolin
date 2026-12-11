@@ -11,6 +11,7 @@ import {
 } from "$lib/server/db/schema";
 import { renderDiscussionMarkdown } from "$lib/server/markdown";
 import { extractMentionHandles } from "$lib/mentions";
+import { isPostgresUuid, isUuid } from "$lib/doco-urls";
 
 // Data + mutation layer for doco discussions. Discussions are GitHub-issues
 // for a doco: a titled thread opened by a user, with a flat (never nested)
@@ -24,10 +25,17 @@ export type DiscussionStatus = "open" | "closed" | "resolved";
 // embargo window (hiddenUntil) has already elapsed, in which case the hide
 // auto-reverses. Redacted content stays visible: redaction edits the body in
 // place (scrubbing the offending part), so the current body is safe to show.
-function discussionIsVisible(): SQL | undefined {
+export function discussionIsVisible(): SQL | undefined {
   return or(
     isNull(discussions.hiddenAt),
     sql`${discussions.hiddenUntil} is not null and ${discussions.hiddenUntil} <= now()`,
+  );
+}
+
+export function replyIsVisible(): SQL | undefined {
+  return or(
+    isNull(discussionReplies.hiddenAt),
+    sql`${discussionReplies.hiddenUntil} is not null and ${discussionReplies.hiddenUntil} <= now()`,
   );
 }
 
@@ -35,7 +43,10 @@ function discussionIsVisible(): SQL | undefined {
 // edit-history versions), which we fetch in full (including hidden ones) so the
 // timeline can render a neutral "removed" placeholder rather than silently
 // dropping a row. Redacted rows stay visible (their body was scrubbed in place).
-function contentRowIsVisible(r: { hiddenAt: Date | null; hiddenUntil: Date | null }): boolean {
+export function contentRowIsVisible(r: {
+  hiddenAt: Date | null;
+  hiddenUntil: Date | null;
+}): boolean {
   if (r.hiddenAt === null) return true;
   return r.hiddenUntil !== null && r.hiddenUntil.getTime() <= Date.now();
 }
@@ -359,9 +370,9 @@ export async function createDiscussion(args: {
   });
 }
 
-// Resolves a thread's row identity from its per-doco number, for action
-// handlers that need the id (to mutate) plus the number + title (to build the
-// canonical URL for redirects and cache purges). Scoped to the doco.
+// Resolves a visible thread's row identity from its per-doco number, for
+// action handlers that need the id (to mutate) plus the number + title (to
+// build the canonical URL for redirects and cache purges). Scoped to the doco.
 export async function getDiscussionRef(
   docoId: string,
   number: number,
@@ -369,7 +380,9 @@ export async function getDiscussionRef(
   const rows = await db
     .select({ id: discussions.id, number: discussions.number, title: discussions.title })
     .from(discussions)
-    .where(and(eq(discussions.docoId, docoId), eq(discussions.number, number)))
+    .where(
+      and(eq(discussions.docoId, docoId), eq(discussions.number, number), discussionIsVisible()),
+    )
     .limit(1);
   return rows[0] ?? null;
 }
@@ -423,56 +436,100 @@ async function renderEditVersion(r: {
 // Returns null when the post isn't publicly visible, so hidden / redacted
 // content's history isn't exposed either. Loaded on demand (only when a reader
 // opens the "edited" history), so it never bloats the thread payload.
+// Reads parent visibility and edits in one LEFT JOIN statement so a concurrent
+// hide cannot interleave between checking visibility and reading history rows.
 export async function getDiscussionEditHistory(
   discussionId: string,
 ): Promise<EditVersion[] | null> {
-  const vis = await db
-    .select({ id: discussions.id })
-    .from(discussions)
-    .where(and(eq(discussions.id, discussionId), discussionIsVisible()))
-    .limit(1);
-  if (vis.length === 0) return null;
-
+  if (!isPostgresUuid(discussionId)) return null;
   const rows = await db
     .select({
-      id: discussionEdits.id,
+      editId: discussionEdits.id,
       priorBodyText: discussionEdits.priorBodyText,
       editedAt: discussionEdits.editedAt,
       isRedacted: discussionEdits.isRedacted,
       hiddenAt: discussionEdits.hiddenAt,
       hiddenUntil: discussionEdits.hiddenUntil,
     })
-    .from(discussionEdits)
-    .where(eq(discussionEdits.discussionId, discussionId))
+    .from(discussions)
+    .leftJoin(discussionEdits, eq(discussionEdits.discussionId, discussions.id))
+    .where(and(eq(discussions.id, discussionId), discussionIsVisible()))
     .orderBy(desc(discussionEdits.editedAt));
-  return Promise.all(rows.map((r) => renderEditVersion(r)));
+  if (rows.length === 0) return null;
+
+  const edits = rows.filter(
+    (
+      r,
+    ): r is {
+      editId: string;
+      priorBodyText: string;
+      editedAt: Date;
+      isRedacted: boolean;
+      hiddenAt: Date | null;
+      hiddenUntil: Date | null;
+    } =>
+      r.editId !== null && r.priorBodyText !== null && r.editedAt !== null && r.isRedacted !== null,
+  );
+  return Promise.all(
+    edits.map((r) =>
+      renderEditVersion({
+        id: r.editId,
+        priorBodyText: r.priorBodyText,
+        editedAt: r.editedAt,
+        isRedacted: r.isRedacted,
+        hiddenAt: r.hiddenAt,
+        hiddenUntil: r.hiddenUntil,
+      }),
+    ),
+  );
 }
 
 export async function getReplyEditHistory(replyId: string): Promise<EditVersion[] | null> {
-  const vis = await db
-    .select({
-      isRedacted: discussionReplies.isRedacted,
-      hiddenAt: discussionReplies.hiddenAt,
-      hiddenUntil: discussionReplies.hiddenUntil,
-    })
-    .from(discussionReplies)
-    .where(eq(discussionReplies.id, replyId))
-    .limit(1);
-  if (vis.length === 0 || !contentRowIsVisible(vis[0])) return null;
-
+  if (!isPostgresUuid(replyId)) return null;
   const rows = await db
     .select({
-      id: discussionReplyEdits.id,
+      editId: discussionReplyEdits.id,
       priorBodyText: discussionReplyEdits.priorBodyText,
       editedAt: discussionReplyEdits.editedAt,
       isRedacted: discussionReplyEdits.isRedacted,
       hiddenAt: discussionReplyEdits.hiddenAt,
       hiddenUntil: discussionReplyEdits.hiddenUntil,
     })
-    .from(discussionReplyEdits)
-    .where(eq(discussionReplyEdits.discussionReplyId, replyId))
+    .from(discussionReplies)
+    .innerJoin(discussions, eq(discussions.id, discussionReplies.discussionId))
+    .leftJoin(
+      discussionReplyEdits,
+      eq(discussionReplyEdits.discussionReplyId, discussionReplies.id),
+    )
+    .where(and(eq(discussionReplies.id, replyId), discussionIsVisible(), replyIsVisible()))
     .orderBy(desc(discussionReplyEdits.editedAt));
-  return Promise.all(rows.map((r) => renderEditVersion(r)));
+  if (rows.length === 0) return null;
+
+  const edits = rows.filter(
+    (
+      r,
+    ): r is {
+      editId: string;
+      priorBodyText: string;
+      editedAt: Date;
+      isRedacted: boolean;
+      hiddenAt: Date | null;
+      hiddenUntil: Date | null;
+    } =>
+      r.editId !== null && r.priorBodyText !== null && r.editedAt !== null && r.isRedacted !== null,
+  );
+  return Promise.all(
+    edits.map((r) =>
+      renderEditVersion({
+        id: r.editId,
+        priorBodyText: r.priorBodyText,
+        editedAt: r.editedAt,
+        isRedacted: r.isRedacted,
+        hiddenAt: r.hiddenAt,
+        hiddenUntil: r.hiddenUntil,
+      }),
+    ),
+  );
 }
 
 // Reply to a thread. Allowed on closed / resolved threads too (matching
@@ -506,28 +563,38 @@ export async function createReply(args: {
   return { id: rows[0].id };
 }
 
+export type EditDiscussionResult =
+  | { ok: true; previousTitle: string }
+  | { ok: false; reason: "not_found" | "forbidden" };
+
 // Edit the original post. Author only: moderators do not edit other people's
 // content (the admin path for altering someone else's text is privacy
 // redaction, a separate destructive action, per the moderation spec). The
 // prior body is preserved in discussion_edits before the row is overwritten,
-// both inside one transaction. Title is editable but not history-tracked
-// (the edit-history schema only versions the body).
+// both inside one transaction with FOR NO KEY UPDATE so concurrent hides and
+// redactions serialize against archiving the prior text without blocking FK
+// KEY SHARE checks from replies or reactions. Title is editable but not
+// history-tracked (the edit-history schema only versions the body). Returns
+// the locked previous title so callers can purge intermediate slugs when two
+// renames queue behind each other.
 export async function editDiscussion(args: {
   discussionId: string;
   title: string;
   bodyText: string;
   userId: string;
-}): Promise<MutationResult> {
+}): Promise<EditDiscussionResult> {
   return db.transaction(async (tx) => {
     const rows = await tx
       .select({
         createdByUserId: discussions.createdByUserId,
+        title: discussions.title,
         bodyText: discussions.bodyText,
         bodyFormat: discussions.bodyFormat,
       })
       .from(discussions)
-      .where(eq(discussions.id, args.discussionId))
-      .limit(1);
+      .where(and(eq(discussions.id, args.discussionId), discussionIsVisible()))
+      .limit(1)
+      .for("no key update");
     if (rows.length === 0) return { ok: false, reason: "not_found" } as const;
     const cur = rows[0];
     if (cur.createdByUserId !== args.userId) {
@@ -543,7 +610,7 @@ export async function editDiscussion(args: {
       .update(discussions)
       .set({ title: args.title, bodyText: args.bodyText, updatedAt: new Date() })
       .where(eq(discussions.id, args.discussionId));
-    return { ok: true } as const;
+    return { ok: true, previousTitle: cur.title } as const;
   });
 }
 
@@ -551,14 +618,27 @@ export type EditReplyResult =
   | { ok: true; id: string }
   | { ok: false; reason: "not_found" | "forbidden" };
 
-// Edit a reply. Author only, same as editing the original post. Returns the
-// canonical DB UUID so cache purges match the lowercase UUID cached by GET.
+// Edit a reply. Author only, same as editing the original post. Locks parent
+// discussion then reply with FOR NO KEY UPDATE (parent-to-child lock order,
+// compatible with FK KEY SHARE) so concurrent moderation hides or redactions
+// serialize against archiving the prior body into public edit history. Returns
+// the canonical DB UUID so cache purges match the lowercase UUID cached by GET.
 export async function editReply(args: {
+  discussionId: string;
   replyId: string;
   bodyText: string;
   userId: string;
 }): Promise<EditReplyResult> {
+  if (!isUuid(args.replyId)) return { ok: false, reason: "not_found" };
   return db.transaction(async (tx) => {
+    const parentRows = await tx
+      .select({ id: discussions.id })
+      .from(discussions)
+      .where(and(eq(discussions.id, args.discussionId), discussionIsVisible()))
+      .limit(1)
+      .for("no key update");
+    if (parentRows.length === 0) return { ok: false, reason: "not_found" } as const;
+
     const rows = await tx
       .select({
         id: discussionReplies.id,
@@ -567,8 +647,15 @@ export async function editReply(args: {
         bodyFormat: discussionReplies.bodyFormat,
       })
       .from(discussionReplies)
-      .where(eq(discussionReplies.id, args.replyId))
-      .limit(1);
+      .where(
+        and(
+          eq(discussionReplies.id, args.replyId),
+          eq(discussionReplies.discussionId, args.discussionId),
+          replyIsVisible(),
+        ),
+      )
+      .limit(1)
+      .for("no key update");
     if (rows.length === 0) return { ok: false, reason: "not_found" } as const;
     const cur = rows[0];
     if (cur.createdByUserId !== args.userId) {
@@ -598,56 +685,66 @@ export async function setDiscussionStatus(args: {
   const rows = await db
     .select({ createdByUserId: discussions.createdByUserId })
     .from(discussions)
-    .where(eq(discussions.id, args.discussionId))
+    .where(and(eq(discussions.id, args.discussionId), discussionIsVisible()))
     .limit(1);
   if (rows.length === 0) return { ok: false, reason: "not_found" };
   if (rows[0].createdByUserId !== args.userId && !args.canModerate) {
     return { ok: false, reason: "forbidden" };
   }
-  await db
+  const updated = await db
     .update(discussions)
     .set({ status: args.status, updatedAt: new Date() })
-    .where(eq(discussions.id, args.discussionId));
-  return { ok: true };
+    .where(and(eq(discussions.id, args.discussionId), discussionIsVisible()))
+    .returning({ id: discussions.id });
+  return updated.length > 0 ? { ok: true } : { ok: false, reason: "not_found" };
 }
 
 // Mark / unmark the accepted answer (Q&A). Allowed for the thread author or a
-// moderator. `replyId` null clears the answer; otherwise it must be a reply on
-// this thread. Doesn't bump updatedAt: marking an answer isn't new content and
-// shouldn't reorder the list.
+// moderator. `replyId` null clears the answer; otherwise it must be a visible
+// reply on this thread. Locks discussion then reply with FOR NO KEY UPDATE so
+// a concurrent hide cannot be raced. Doesn't bump updatedAt: marking an answer
+// isn't new content and shouldn't reorder the list.
 export async function setAnswer(args: {
   discussionId: string;
   replyId: string | null;
   userId: string;
   canModerate: boolean;
 }): Promise<MutationResult> {
-  const rows = await db
-    .select({ createdByUserId: discussions.createdByUserId })
-    .from(discussions)
-    .where(eq(discussions.id, args.discussionId))
-    .limit(1);
-  if (rows.length === 0) return { ok: false, reason: "not_found" };
-  if (rows[0].createdByUserId !== args.userId && !args.canModerate) {
-    return { ok: false, reason: "forbidden" };
-  }
-  if (args.replyId !== null) {
-    const reply = await db
-      .select({ id: discussionReplies.id })
-      .from(discussionReplies)
-      .where(
-        and(
-          eq(discussionReplies.id, args.replyId),
-          eq(discussionReplies.discussionId, args.discussionId),
-        ),
-      )
-      .limit(1);
-    if (reply.length === 0) return { ok: false, reason: "not_found" };
-  }
-  await db
-    .update(discussions)
-    .set({ answeredReplyId: args.replyId })
-    .where(eq(discussions.id, args.discussionId));
-  return { ok: true };
+  if (args.replyId !== null && !isUuid(args.replyId)) return { ok: false, reason: "not_found" };
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .select({ createdByUserId: discussions.createdByUserId })
+      .from(discussions)
+      .where(and(eq(discussions.id, args.discussionId), discussionIsVisible()))
+      .limit(1)
+      .for("no key update");
+    if (rows.length === 0) return { ok: false, reason: "not_found" } as const;
+    if (rows[0].createdByUserId !== args.userId && !args.canModerate) {
+      return { ok: false, reason: "forbidden" } as const;
+    }
+    let canonicalReplyId: string | null = null;
+    if (args.replyId !== null) {
+      const reply = await tx
+        .select({ id: discussionReplies.id })
+        .from(discussionReplies)
+        .where(
+          and(
+            eq(discussionReplies.id, args.replyId),
+            eq(discussionReplies.discussionId, args.discussionId),
+            replyIsVisible(),
+          ),
+        )
+        .limit(1)
+        .for("no key update");
+      if (reply.length === 0) return { ok: false, reason: "not_found" } as const;
+      canonicalReplyId = reply[0].id;
+    }
+    await tx
+      .update(discussions)
+      .set({ answeredReplyId: canonicalReplyId })
+      .where(eq(discussions.id, args.discussionId));
+    return { ok: true } as const;
+  });
 }
 
 // Pin / unpin a thread to the top of its doco's list. Moderator only (a doco-
@@ -658,17 +755,12 @@ export async function setPinned(args: {
   canModerate: boolean;
 }): Promise<MutationResult> {
   if (!args.canModerate) return { ok: false, reason: "forbidden" };
-  const rows = await db
-    .select({ id: discussions.id })
-    .from(discussions)
-    .where(eq(discussions.id, args.discussionId))
-    .limit(1);
-  if (rows.length === 0) return { ok: false, reason: "not_found" };
-  await db
+  const updated = await db
     .update(discussions)
     .set({ pinnedAt: args.pinned ? new Date() : null })
-    .where(eq(discussions.id, args.discussionId));
-  return { ok: true };
+    .where(and(eq(discussions.id, args.discussionId), discussionIsVisible()))
+    .returning({ id: discussions.id });
+  return updated.length > 0 ? { ok: true } : { ok: false, reason: "not_found" };
 }
 
 // Inbox fan-out for a new reply: notify the thread author and everyone who

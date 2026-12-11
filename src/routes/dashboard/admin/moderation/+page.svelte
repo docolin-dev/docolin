@@ -24,7 +24,7 @@
   import { relativeTime } from "$lib/relative-time";
   import type { PageProps } from "./$types";
 
-  let { data }: PageProps = $props();
+  let { data, form }: PageProps = $props();
 
   // A report sitting unhandled longer than this with no moderator action counts
   // as escalated ("mod inactive"). A starting guess; tune from real data.
@@ -41,6 +41,7 @@
   // time): the admin edits the body in place to scrub the offending part.
   let redacting = $state(false);
   let redactBody = $state("");
+  let redactRevision = $state("");
 
   function switchTab(next: Tab): void {
     tab = next;
@@ -51,8 +52,9 @@
     expanded = expanded === key ? null : key;
     redacting = false;
   }
-  function startRedact(body: string): void {
+  function startRedact(body: string, revisionToken: string): void {
     redactBody = body;
+    redactRevision = revisionToken;
     redacting = true;
   }
 
@@ -383,6 +385,14 @@
                   <form method="POST" action="?/redact" use:enhance class="flex flex-col gap-2">
                     <input type="hidden" name="targetType" value={group.targetType} />
                     <input type="hidden" name="targetId" value={group.targetId} />
+                    <input type="hidden" name="expectedRevision" value={redactRevision} />
+                    {#if form?.error === "stale" && "targetId" in form && form.targetId === group.targetId}
+                      <p
+                        class="border-destructive/40 bg-destructive/5 text-destructive border px-3 py-2 text-xs"
+                      >
+                        {m.admin_moderation_redact_stale()}
+                      </p>
+                    {/if}
                     <p class="text-muted-foreground text-xs">{m.admin_moderation_redact_help()}</p>
                     <Textarea name="newBody" bind:value={redactBody} rows={6} />
                     <Textarea
@@ -407,7 +417,7 @@
                         variant="destructive"
                         size="sm"
                         class="h-9 gap-1.5"
-                        disabled={redactBody.trim().length === 0}
+                        disabled={redactBody.trim().length === 0 || redactRevision.length === 0}
                       >
                         <Trash2 class="size-4" />
                         {m.admin_moderation_redact_save()}
@@ -464,7 +474,10 @@
                           size="sm"
                           class="h-9 gap-1.5"
                           onclick={() => {
-                            startRedact(group.target?.bodyText ?? "");
+                            startRedact(
+                              group.target?.bodyText ?? "",
+                              group.target?.revisionToken ?? "",
+                            );
                           }}
                         >
                           <Trash2 class="size-4" />

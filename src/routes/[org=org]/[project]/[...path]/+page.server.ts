@@ -14,7 +14,7 @@ import {
 import {
   DOCO_CACHE_DATA_REQUEST,
   docoViewerCacheControl,
-  resolveProjectBySlug,
+  resolveProjectDoco,
   resolveProjectDocoVersion,
 } from "$lib/server/doco-resolve";
 import { fileDeletionRequest, submitReport } from "$lib/server/moderation";
@@ -23,6 +23,8 @@ import {
   canonicalDocoDataPathnames,
   canonicalDocoPagePathnames,
   docoPublicPath,
+  encodeDocoUrlPath,
+  isUuid,
   pathFromSourcePath,
   rawUrlSearch,
   rebuildPathInSource,
@@ -444,16 +446,65 @@ function isStampOutcome(value: string): value is StampOutcome {
   return value === "worked" || value === "worked_with_caveats" || value === "didnt_work";
 }
 
-/** Whether `versionId` belongs to a doco in `projectId`. Guards the stamp and
- *  retract actions against a client pointing them at an arbitrary version. */
-async function versionBelongsToProject(versionId: string, projectId: string): Promise<boolean> {
+interface ResolvedActionVersion {
+  docoId: string;
+  versionId: string;
+  targetUrl: string;
+}
+
+/** Resolves the URL's doco and verifies that `submittedVersionId` belongs to
+ *  it (and matches the exact pinned version when the URL carries an `@ref`).
+ *  Unversioned URLs allow any version of THIS doco so a reader who had v5 open
+ *  while v6 published can still stamp, retract, or report v5, without allowing
+ *  cross-doco targeting. */
+async function resolveDocoActionVersion(
+  params: { org: string; project: string; path: string },
+  submittedVersionId: string,
+): Promise<ResolvedActionVersion | null> {
+  if (!isUuid(submittedVersionId)) return null;
+
+  const effectivePath = params.path === "" ? PROJECT_INDEX_PATH : params.path;
+  const { pathPart, versionRef } = parseVersionRef(effectivePath);
+
+  if (versionRef !== null) {
+    const rows = await resolveProjectDocoVersion(params.org, params.project, pathPart, versionRef);
+    if (rows.length !== 1) return null;
+    const row = rows[0];
+    if (submittedVersionId.toLowerCase() !== row.versionId) return null;
+    const canonicalPath = pathFromSourcePath(
+      row.pathInSource ?? rebuildPathInSource(pathPart, row.subpath),
+      row.subpath,
+    );
+    const encodedPath = encodeDocoUrlPath(`${canonicalPath}@${String(row.versionNumber)}`);
+    return {
+      docoId: row.docoId,
+      versionId: row.versionId,
+      targetUrl: `/${row.orgSlug}/${row.projectSlug}/${encodedPath}`,
+    };
+  }
+
+  const resolved = await resolveProjectDoco(params.org, params.project, pathPart);
+  if (resolved === null) return null;
+  const { proj, doco } = resolved;
+
   const owned = await db
-    .select({ id: versions.id })
+    .select({ id: versions.id, versionNumber: versions.versionNumber })
     .from(versions)
-    .innerJoin(docosTable, eq(docosTable.id, versions.docoId))
-    .where(and(eq(versions.id, versionId), eq(docosTable.projectId, projectId)))
+    .where(and(eq(versions.id, submittedVersionId), eq(versions.docoId, doco.docoId)))
     .limit(1);
-  return owned.length > 0;
+  if (owned.length === 0) return null;
+
+  const canonicalPath = pathFromSourcePath(
+    doco.pathInSource ?? rebuildPathInSource(pathPart, proj.subpath),
+    proj.subpath,
+  );
+  const encodedPath = encodeDocoUrlPath(`${canonicalPath}@${String(owned[0].versionNumber)}`);
+
+  return {
+    docoId: doco.docoId,
+    versionId: owned[0].id,
+    targetUrl: `/${proj.orgSlug}/${proj.projectSlug}/${encodedPath}`,
+  };
 }
 
 export const actions = {
@@ -468,16 +519,19 @@ export const actions = {
       return fail(400, { action: "report", error: "generic" });
     }
 
+    const resolved = await resolveDocoActionVersion(params, targetId);
+    if (resolved === null) {
+      return fail(404, { action: "report", error: "not_found" });
+    }
+
     const res = await submitReport({
       targetType: "version",
-      targetId,
+      targetId: resolved.versionId,
+      scope: { kind: "version", docoId: resolved.docoId, versionId: resolved.versionId },
       reportedByUserId: locals.dbUser.id,
       reason,
       details,
-      targetUrl:
-        params.path === ""
-          ? `/${params.org}/${params.project}`
-          : `/${params.org}/${params.project}/${params.path}`,
+      targetUrl: resolved.targetUrl,
     });
     if (!res.ok) {
       return fail(res.reason === "invalid_reason" ? 400 : 404, {
@@ -503,16 +557,19 @@ export const actions = {
       return fail(400, { action: "requestDeletion", error: "generic" });
     }
 
+    const resolved = await resolveDocoActionVersion(params, targetId);
+    if (resolved === null) {
+      return fail(404, { action: "requestDeletion", error: "not_found" });
+    }
+
     const res = await fileDeletionRequest({
       targetType: "version",
-      targetId,
+      targetId: resolved.versionId,
+      scope: { kind: "version", docoId: resolved.docoId, versionId: resolved.versionId },
       reason,
       details,
       user: { id: locals.dbUser.id, isPlatformAdmin: locals.dbUser.isPlatformAdmin },
-      targetUrl:
-        params.path === ""
-          ? `/${params.org}/${params.project}`
-          : `/${params.org}/${params.project}/${params.path}`,
+      targetUrl: resolved.targetUrl,
     });
     if (!res.ok) {
       return fail(res.reason === "forbidden" ? 403 : res.reason === "invalid_reason" ? 400 : 404, {
@@ -532,15 +589,15 @@ export const actions = {
     }
 
     // Don't trust the client to point the stamp at an arbitrary version: confirm
-    // it belongs to the project in the URL.
-    const proj = await resolveProjectBySlug(params.org, params.project);
-    if (proj === null || !(await versionBelongsToProject(versionId, proj.projectId))) {
+    // it belongs to the doco (and pinned @ref, if any) in the URL.
+    const resolved = await resolveDocoActionVersion(params, versionId);
+    if (resolved === null) {
       return fail(404, { action: "stamp", error: "generic" });
     }
 
     const voter = locals.dbUser ?? null;
     const recorded = await recordStamp({
-      versionId,
+      versionId: resolved.versionId,
       outcome,
       source: voter ? "human" : "anonymous",
       voterUserId: voter ? voter.id : null,
@@ -568,14 +625,17 @@ export const actions = {
       return fail(400, { action: "retract", error: "generic" });
     }
 
-    // Same version-belongs-to-project guard as `stamp`.
-    const proj = await resolveProjectBySlug(params.org, params.project);
-    if (proj === null || !(await versionBelongsToProject(versionId, proj.projectId))) {
+    // Same doco-and-version binding guard as `stamp`.
+    const resolved = await resolveDocoActionVersion(params, versionId);
+    if (resolved === null) {
       return fail(404, { action: "retract", error: "generic" });
+    }
+    if (!isUuid(stampId)) {
+      return fail(400, { action: "retract", error: "generic" });
     }
 
     const result = await retractStamp({
-      versionId,
+      versionId: resolved.versionId,
       stampId,
       voterUserId: locals.dbUser?.id ?? null,
     });

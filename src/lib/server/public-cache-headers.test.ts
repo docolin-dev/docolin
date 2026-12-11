@@ -988,15 +988,20 @@ describe("discussion route cache-control gating", () => {
       let callCount = 0;
       neonConfig.fetchFunction = () => {
         callCount += 1;
-        if (callCount === 1) {
-          return Promise.resolve(
-            neonJson(
-              [["00000000-0000-0000-0000-000000000099"]],
-              [{ name: "id", dataTypeID: PG_TEXT }],
-            ),
-          );
-        }
-        return Promise.resolve(neonJson([], []));
+        // Single LEFT JOIN query: discussion exists and is visible, with zero edits.
+        return Promise.resolve(
+          neonJson(
+            [[null, null, null, null, null, null]],
+            [
+              { name: "id", dataTypeID: PG_TEXT },
+              { name: "prior_body_text", dataTypeID: PG_TEXT },
+              { name: "edited_at", dataTypeID: PG_TIMESTAMPTZ },
+              { name: "is_redacted", dataTypeID: PG_BOOL },
+              { name: "hidden_at", dataTypeID: PG_TIMESTAMPTZ },
+              { name: "hidden_until", dataTypeID: PG_TIMESTAMPTZ },
+            ],
+          ),
+        );
       };
       let cacheControl: string | undefined;
       const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
@@ -1010,6 +1015,7 @@ describe("discussion route cache-control gating", () => {
         } as never);
       });
       await handle.close();
+      expect(callCount).toBe(1);
       return cacheControl;
     }
 
@@ -1035,13 +1041,21 @@ describe("discussion route cache-control gating", () => {
             [
               "00000000-0000-0000-0000-000000000099",
               "00000000-0000-0000-0000-000000000020",
+              "1",
+              "Hello",
               "00000000-0000-0000-0000-000000000002",
+              null,
+              null,
             ],
           ],
           [
             { name: "id", dataTypeID: PG_TEXT },
             { name: "doco_id", dataTypeID: PG_TEXT },
+            { name: "number", dataTypeID: PG_INT4 },
+            { name: "title", dataTypeID: PG_TEXT },
             { name: "created_by_user_id", dataTypeID: PG_TEXT },
+            { name: "hidden_at", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_until", dataTypeID: PG_TIMESTAMPTZ },
           ],
         ),
       );
@@ -1050,6 +1064,7 @@ describe("discussion route cache-control gating", () => {
       resolveTarget("discussion", "00000000-0000-0000-0000-000000000099"),
     );
     await handleParentDisc.close();
+    expect(parentDisc?.isVisible).toBe(true);
     expect(parentDisc?.editHistoryTarget).toEqual({
       kind: "discussion",
       id: "00000000-0000-0000-0000-000000000099",
@@ -1063,13 +1078,27 @@ describe("discussion route cache-control gating", () => {
             [
               "00000000-0000-0000-0000-000000000088",
               "00000000-0000-0000-0000-000000000020",
+              "00000000-0000-0000-0000-000000000099",
+              "1",
+              "Hello",
               "00000000-0000-0000-0000-000000000002",
+              null,
+              null,
+              null,
+              null,
             ],
           ],
           [
             { name: "id", dataTypeID: PG_TEXT },
             { name: "doco_id", dataTypeID: PG_TEXT },
+            { name: "discussion_id", dataTypeID: PG_TEXT },
+            { name: "number", dataTypeID: PG_INT4 },
+            { name: "title", dataTypeID: PG_TEXT },
             { name: "created_by_user_id", dataTypeID: PG_TEXT },
+            { name: "hidden_at", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_until", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_at", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_until", dataTypeID: PG_TIMESTAMPTZ },
           ],
         ),
       );
@@ -1078,6 +1107,7 @@ describe("discussion route cache-control gating", () => {
       resolveTarget("discussion_reply", "00000000-0000-0000-0000-000000000088"),
     );
     await handleParentReply.close();
+    expect(parentReply?.isVisible).toBe(true);
     expect(parentReply?.editHistoryTarget).toEqual({
       kind: "reply",
       id: "00000000-0000-0000-0000-000000000088",
@@ -1088,15 +1118,29 @@ describe("discussion route cache-control gating", () => {
         neonJson(
           [
             [
+              "00000000-0000-0000-0000-000000000111",
               "00000000-0000-0000-0000-000000000020",
+              "1",
+              "Hello",
               "00000000-0000-0000-0000-000000000002",
               "00000000-0000-0000-0000-000000000099",
+              null,
+              null,
+              null,
+              null,
             ],
           ],
           [
+            { name: "id", dataTypeID: PG_TEXT },
             { name: "doco_id", dataTypeID: PG_TEXT },
+            { name: "number", dataTypeID: PG_INT4 },
+            { name: "title", dataTypeID: PG_TEXT },
             { name: "edited_by_user_id", dataTypeID: PG_TEXT },
             { name: "discussion_id", dataTypeID: PG_TEXT },
+            { name: "hidden_at", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_until", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_at", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_until", dataTypeID: PG_TIMESTAMPTZ },
           ],
         ),
       );
@@ -1105,6 +1149,7 @@ describe("discussion route cache-control gating", () => {
       resolveTarget("discussion_edit", "00000000-0000-0000-0000-000000000111"),
     );
     await handle1.close();
+    expect(discEdit?.isVisible).toBe(true);
     expect(discEdit?.editHistoryTarget).toEqual({
       kind: "discussion",
       id: "00000000-0000-0000-0000-000000000099",
@@ -1115,15 +1160,35 @@ describe("discussion route cache-control gating", () => {
         neonJson(
           [
             [
+              "00000000-0000-0000-0000-000000000222",
               "00000000-0000-0000-0000-000000000020",
+              "00000000-0000-0000-0000-000000000099",
+              "1",
+              "Hello",
               "00000000-0000-0000-0000-000000000002",
               "00000000-0000-0000-0000-000000000088",
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
             ],
           ],
           [
+            { name: "id", dataTypeID: PG_TEXT },
             { name: "doco_id", dataTypeID: PG_TEXT },
+            { name: "discussion_id", dataTypeID: PG_TEXT },
+            { name: "number", dataTypeID: PG_INT4 },
+            { name: "title", dataTypeID: PG_TEXT },
             { name: "edited_by_user_id", dataTypeID: PG_TEXT },
             { name: "discussion_reply_id", dataTypeID: PG_TEXT },
+            { name: "hidden_at", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_until", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_at", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_until", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_at", dataTypeID: PG_TIMESTAMPTZ },
+            { name: "hidden_until", dataTypeID: PG_TIMESTAMPTZ },
           ],
         ),
       );
@@ -1132,6 +1197,7 @@ describe("discussion route cache-control gating", () => {
       resolveTarget("discussion_reply_edit", "00000000-0000-0000-0000-000000000222"),
     );
     await handle2.close();
+    expect(replyEdit?.isVisible).toBe(true);
     expect(replyEdit?.editHistoryTarget).toEqual({
       kind: "reply",
       id: "00000000-0000-0000-0000-000000000088",
@@ -1278,19 +1344,29 @@ describe("discussion route cache-control gating", () => {
   it("returns the canonical DB UUID from editReply even when given an uppercase UUID", async () => {
     const canonicalId = "00000000-0000-4000-8000-0000000000ab";
     const uppercaseId = "00000000-0000-4000-8000-0000000000AB";
+    let selectCall = 0;
+    const lockStrengths: string[] = [];
     const fakeTx = {
       select: () => ({
         from: () => ({
           where: () => ({
-            limit: () =>
-              Promise.resolve([
-                {
-                  id: canonicalId,
-                  createdByUserId: "user-1",
-                  bodyText: "old",
-                  bodyFormat: "markdown",
-                },
-              ]),
+            limit: () => ({
+              for: (strength: string) => {
+                lockStrengths.push(strength);
+                selectCall += 1;
+                if (selectCall === 1) {
+                  return Promise.resolve([{ id: "00000000-0000-4000-8000-000000000099" }]);
+                }
+                return Promise.resolve([
+                  {
+                    id: canonicalId,
+                    createdByUserId: "user-1",
+                    bodyText: "old",
+                    bodyFormat: "markdown",
+                  },
+                ]);
+              },
+            }),
           }),
         }),
       }),
@@ -1308,9 +1384,15 @@ describe("discussion route cache-control gating", () => {
     };
 
     const res = await runWithDb(fakeDb as never, () =>
-      editReply({ replyId: uppercaseId, bodyText: "new", userId: "user-1" }),
+      editReply({
+        discussionId: "00000000-0000-4000-8000-000000000099",
+        replyId: uppercaseId,
+        bodyText: "new",
+        userId: "user-1",
+      }),
     );
     expect(res).toEqual({ ok: true, id: canonicalId });
+    expect(lockStrengths).toEqual(["no key update", "no key update"]);
   });
 });
 

@@ -1064,6 +1064,7 @@
   "admin_moderation_redact_help": "Entferne den anstößigen Teil und behalte den Rest. Das Original wird zerstört; diese geschwärzte Version bleibt sichtbar.",
   "admin_moderation_redact_save": "Schwärzung speichern",
   "admin_moderation_redact_cancel": "Abbrechen",
+  "admin_moderation_redact_stale": "Dieser Inhalt wurde bearbeitet, während er geöffnet war. Lade die Warteschlange neu, um den aktuellen Text und die Änderungshistorie vor dem Schwärzen zu prüfen.",
   "admin_moderation_action_dismiss": "Verwerfen",
   "admin_moderation_action_hide": "Ausblenden",
   "admin_moderation_action_unhide": "Einblenden",

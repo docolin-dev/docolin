@@ -1,6 +1,8 @@
-import { and, count, eq, isNull, sql } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import { db } from "$lib/server/db";
-import { discussionReactions, discussionReplies } from "$lib/server/db/schema";
+import { discussionReactions, discussionReplies, discussions } from "$lib/server/db/schema";
+import { isUuid } from "$lib/doco-urls";
+import { discussionIsVisible, replyIsVisible } from "$lib/server/discussions";
 import type { ReactionEmoji } from "$lib/reactions";
 
 // Reactions on a discussion thread. Counts are public and render into the
@@ -65,28 +67,41 @@ export interface ToggleReactionInput {
 }
 
 /** Adds the reaction, or removes it when it already exists (the second click
- *  of a toggle). Returns false when the target reply doesn't belong to the
- *  discussion (a crafted request, not a UI state). */
+ *  of a toggle). Returns false when the target discussion/reply is missing,
+ *  hidden, or doesn't belong to the discussion (a crafted request, not a UI state). */
 export async function toggleReaction(input: ToggleReactionInput): Promise<boolean> {
+  let canonicalReplyId: string | null = null;
   if (input.replyId !== null) {
+    if (!isUuid(input.replyId)) return false;
     const replyRows = await db
       .select({ id: discussionReplies.id })
       .from(discussionReplies)
+      .innerJoin(discussions, eq(discussions.id, discussionReplies.discussionId))
       .where(
         and(
           eq(discussionReplies.id, input.replyId),
           eq(discussionReplies.discussionId, input.discussionId),
-          isNull(discussionReplies.hiddenAt),
+          discussionIsVisible(),
+          replyIsVisible(),
         ),
-      );
+      )
+      .limit(1);
     if (replyRows.length === 0) return false;
+    canonicalReplyId = replyRows[0].id;
+  } else {
+    const discRows = await db
+      .select({ id: discussions.id })
+      .from(discussions)
+      .where(and(eq(discussions.id, input.discussionId), discussionIsVisible()))
+      .limit(1);
+    if (discRows.length === 0) return false;
   }
 
   const inserted = await db
     .insert(discussionReactions)
     .values({
       discussionId: input.discussionId,
-      discussionReplyId: input.replyId,
+      discussionReplyId: canonicalReplyId,
       emoji: input.emoji,
       createdByUserId: input.userId,
     })
@@ -100,9 +115,9 @@ export async function toggleReaction(input: ToggleReactionInput): Promise<boolea
     .where(
       and(
         eq(discussionReactions.discussionId, input.discussionId),
-        input.replyId === null
+        canonicalReplyId === null
           ? sql`${discussionReactions.discussionReplyId} IS NULL`
-          : eq(discussionReactions.discussionReplyId, input.replyId),
+          : eq(discussionReactions.discussionReplyId, canonicalReplyId),
         eq(discussionReactions.emoji, input.emoji),
         eq(discussionReactions.createdByUserId, input.userId),
       ),

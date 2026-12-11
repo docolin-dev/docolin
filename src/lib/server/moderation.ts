@@ -1,10 +1,12 @@
-import { and, count, eq } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import {
   REPORT_REASONS,
   type ModerationTargetType,
   type ReportReason,
 } from "$lib/moderation-reasons";
+import { isUuid } from "$lib/doco-urls";
 import { db } from "$lib/server/db";
+import { contentRowIsVisible } from "$lib/server/discussions";
 import {
   deletionRequests,
   discussionEdits,
@@ -61,6 +63,7 @@ function isReportReason(value: string): value is ReportReason {
 // Drizzle transaction handle, derived from db.transaction's callback so the
 // hide helpers can run inside the same transaction as the request insert.
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type DbClient = typeof db | Tx;
 
 // Versions have no hide columns and the viewer's version resolution isn't
 // hide-aware yet, so version takedown rendering is deferred. A version deletion
@@ -69,47 +72,228 @@ function isHideableTarget(targetType: ModerationTargetType): boolean {
   return targetType !== "version";
 }
 
-export interface ResolvedTarget {
-  docoId: string;
-  // The content's author (null for version rows synced without a creator).
-  authorUserId: string | null;
-  // Post or reply whose `/api/discussions/edits/{kind}/{id}` response depends
-  // on this target, set for discussions, replies, and their edit-history rows.
-  editHistoryTarget?: { kind: "discussion" | "reply"; id: string };
+export interface EditHistoryTarget {
+  kind: "discussion" | "reply";
+  id: string;
 }
 
-// Resolves a target to the doco it belongs to (for moderator scoping) and its
-// author (for notifications + author-vs-moderator permission). Returns null for
-// a missing target. Versions are never hideable but still resolve.
+export interface TargetHideState {
+  hiddenAt: Date | null;
+  hiddenByUserId: string | null;
+  hiddenReason: string | null;
+  hiddenUntil: Date | null;
+}
+
+export interface ResolvedTarget {
+  // Canonical lowercase DB UUID of the matched target row.
+  id: string;
+  docoId: string;
+  // Parent discussion id for discussion / reply / edit targets; null for versions.
+  discussionId: string | null;
+  // Parent discussion number + title for building canonical purge refs under lock.
+  discussionRef?: { number: number; title: string };
+  // Canonical reply id for reply / reply-edit targets; null otherwise.
+  replyId: string | null;
+  // The content's author (null for version rows synced without a creator).
+  authorUserId: string | null;
+  // True when the target and every ancestor row (reply / parent discussion)
+  // are currently publicly visible (not hidden, or embargo window elapsed).
+  // Always true for versions. Public report/deletion paths require this;
+  // admin cache-purge lookups still resolve hidden targets.
+  isVisible: boolean;
+  // Target row's own hide provenance, populated when `lockForUpdate` is true on
+  // hideable targets so deletion-request resolution can verify ownership.
+  targetHide?: TargetHideState;
+  // Post or reply whose `/api/discussions/edits/{kind}/{id}` response depends
+  // on this target, set for discussions, replies, and their edit-history rows.
+  editHistoryTarget?: EditHistoryTarget;
+}
+
+// Route-context scope required on public moderation submissions so a request
+// sent to one thread or doco page cannot target content from another thread,
+// doco, or pinned version.
+export type ModerationTargetScope =
+  | { kind: "discussion"; discussionId: string }
+  | { kind: "version"; docoId: string; versionId: string };
+
+function targetMatchesScope(
+  targetType: ModerationTargetType,
+  target: ResolvedTarget,
+  scope: ModerationTargetScope,
+): boolean {
+  if (scope.kind === "discussion") {
+    return targetType !== "version" && target.discussionId === scope.discussionId;
+  }
+  return (
+    targetType === "version" && target.docoId === scope.docoId && target.id === scope.versionId
+  );
+}
+
+// Resolves a target to the doco it belongs to (for moderator scoping), its
+// parent discussion/reply identity (for route-context binding), its public
+// visibility across the target + parent chain, and its author (for
+// notifications + author-vs-moderator permission). Returns null for a missing
+// or non-UUID target. When `lockForUpdate` is true, locks rows strictly in
+// parent-to-child order (discussions -> discussion_replies -> edit row) with
+// FOR NO KEY UPDATE so concurrent moderation serializes without conflicting
+// with FK KEY SHARE locks or inverting lock order.
 export async function resolveTarget(
   targetType: ModerationTargetType,
   targetId: string,
+  options?: { tx?: Tx; lockForUpdate?: boolean },
 ): Promise<ResolvedTarget | null> {
+  if (!isUuid(targetId)) return null;
+  const client: DbClient = options?.tx ?? db;
+  const lock = options?.lockForUpdate === true;
   switch (targetType) {
     case "discussion": {
-      const r = await db
+      if (lock) {
+        const r = await client
+          .select({
+            id: discussions.id,
+            docoId: discussions.docoId,
+            number: discussions.number,
+            title: discussions.title,
+            author: discussions.createdByUserId,
+            hiddenAt: discussions.hiddenAt,
+            hiddenByUserId: discussions.hiddenByUserId,
+            hiddenReason: discussions.hiddenReason,
+            hiddenUntil: discussions.hiddenUntil,
+          })
+          .from(discussions)
+          .where(eq(discussions.id, targetId))
+          .limit(1)
+          .for("no key update");
+        return r[0]
+          ? {
+              id: r[0].id,
+              docoId: r[0].docoId,
+              discussionId: r[0].id,
+              discussionRef: { number: r[0].number, title: r[0].title },
+              replyId: null,
+              authorUserId: r[0].author,
+              isVisible: contentRowIsVisible({
+                hiddenAt: r[0].hiddenAt,
+                hiddenUntil: r[0].hiddenUntil,
+              }),
+              targetHide: {
+                hiddenAt: r[0].hiddenAt,
+                hiddenByUserId: r[0].hiddenByUserId,
+                hiddenReason: r[0].hiddenReason,
+                hiddenUntil: r[0].hiddenUntil,
+              },
+              editHistoryTarget: { kind: "discussion", id: r[0].id },
+            }
+          : null;
+      }
+      const r = await client
         .select({
           id: discussions.id,
           docoId: discussions.docoId,
+          number: discussions.number,
+          title: discussions.title,
           author: discussions.createdByUserId,
+          hiddenAt: discussions.hiddenAt,
+          hiddenUntil: discussions.hiddenUntil,
         })
         .from(discussions)
         .where(eq(discussions.id, targetId))
         .limit(1);
       return r[0]
         ? {
+            id: r[0].id,
             docoId: r[0].docoId,
+            discussionId: r[0].id,
+            discussionRef: { number: r[0].number, title: r[0].title },
+            replyId: null,
             authorUserId: r[0].author,
+            isVisible: contentRowIsVisible({
+              hiddenAt: r[0].hiddenAt,
+              hiddenUntil: r[0].hiddenUntil,
+            }),
             editHistoryTarget: { kind: "discussion", id: r[0].id },
           }
         : null;
     }
     case "discussion_reply": {
-      const r = await db
+      if (lock) {
+        const parentLookup = await client
+          .select({ discussionId: discussionReplies.discussionId })
+          .from(discussionReplies)
+          .where(eq(discussionReplies.id, targetId))
+          .limit(1);
+        if (!parentLookup[0]) return null;
+        const discRows = await client
+          .select({
+            id: discussions.id,
+            docoId: discussions.docoId,
+            number: discussions.number,
+            title: discussions.title,
+            hiddenAt: discussions.hiddenAt,
+            hiddenUntil: discussions.hiddenUntil,
+          })
+          .from(discussions)
+          .where(eq(discussions.id, parentLookup[0].discussionId))
+          .limit(1)
+          .for("no key update");
+        if (!discRows[0]) return null;
+        const replyRows = await client
+          .select({
+            id: discussionReplies.id,
+            discussionId: discussionReplies.discussionId,
+            author: discussionReplies.createdByUserId,
+            hiddenAt: discussionReplies.hiddenAt,
+            hiddenByUserId: discussionReplies.hiddenByUserId,
+            hiddenReason: discussionReplies.hiddenReason,
+            hiddenUntil: discussionReplies.hiddenUntil,
+          })
+          .from(discussionReplies)
+          .where(
+            and(
+              eq(discussionReplies.id, targetId),
+              eq(discussionReplies.discussionId, discRows[0].id),
+            ),
+          )
+          .limit(1)
+          .for("no key update");
+        if (!replyRows[0]) return null;
+        return {
+          id: replyRows[0].id,
+          docoId: discRows[0].docoId,
+          discussionId: replyRows[0].discussionId,
+          discussionRef: { number: discRows[0].number, title: discRows[0].title },
+          replyId: replyRows[0].id,
+          authorUserId: replyRows[0].author,
+          isVisible:
+            contentRowIsVisible({
+              hiddenAt: replyRows[0].hiddenAt,
+              hiddenUntil: replyRows[0].hiddenUntil,
+            }) &&
+            contentRowIsVisible({
+              hiddenAt: discRows[0].hiddenAt,
+              hiddenUntil: discRows[0].hiddenUntil,
+            }),
+          targetHide: {
+            hiddenAt: replyRows[0].hiddenAt,
+            hiddenByUserId: replyRows[0].hiddenByUserId,
+            hiddenReason: replyRows[0].hiddenReason,
+            hiddenUntil: replyRows[0].hiddenUntil,
+          },
+          editHistoryTarget: { kind: "reply", id: replyRows[0].id },
+        };
+      }
+      const r = await client
         .select({
           id: discussionReplies.id,
           docoId: discussions.docoId,
+          discussionId: discussionReplies.discussionId,
+          number: discussions.number,
+          title: discussions.title,
           author: discussionReplies.createdByUserId,
+          replyHiddenAt: discussionReplies.hiddenAt,
+          replyHiddenUntil: discussionReplies.hiddenUntil,
+          discHiddenAt: discussions.hiddenAt,
+          discHiddenUntil: discussions.hiddenUntil,
         })
         .from(discussionReplies)
         .innerJoin(discussions, eq(discussions.id, discussionReplies.discussionId))
@@ -117,26 +301,123 @@ export async function resolveTarget(
         .limit(1);
       return r[0]
         ? {
+            id: r[0].id,
             docoId: r[0].docoId,
+            discussionId: r[0].discussionId,
+            discussionRef: { number: r[0].number, title: r[0].title },
+            replyId: r[0].id,
             authorUserId: r[0].author,
+            isVisible:
+              contentRowIsVisible({
+                hiddenAt: r[0].replyHiddenAt,
+                hiddenUntil: r[0].replyHiddenUntil,
+              }) &&
+              contentRowIsVisible({
+                hiddenAt: r[0].discHiddenAt,
+                hiddenUntil: r[0].discHiddenUntil,
+              }),
             editHistoryTarget: { kind: "reply", id: r[0].id },
           }
         : null;
     }
     case "version": {
-      const r = await db
-        .select({ docoId: versions.docoId, author: versions.createdByUserId })
+      const q = client
+        .select({
+          id: versions.id,
+          docoId: versions.docoId,
+          author: versions.createdByUserId,
+        })
         .from(versions)
         .where(eq(versions.id, targetId))
         .limit(1);
-      return r[0] ? { docoId: r[0].docoId, authorUserId: r[0].author } : null;
+      const r = await (lock ? q.for("no key update") : q);
+      return r[0]
+        ? {
+            id: r[0].id,
+            docoId: r[0].docoId,
+            discussionId: null,
+            replyId: null,
+            authorUserId: r[0].author,
+            isVisible: true,
+          }
+        : null;
     }
     case "discussion_edit": {
-      const r = await db
+      if (lock) {
+        const parentLookup = await client
+          .select({ discussionId: discussionEdits.discussionId })
+          .from(discussionEdits)
+          .where(eq(discussionEdits.id, targetId))
+          .limit(1);
+        if (!parentLookup[0]) return null;
+        const discRows = await client
+          .select({
+            id: discussions.id,
+            docoId: discussions.docoId,
+            number: discussions.number,
+            title: discussions.title,
+            hiddenAt: discussions.hiddenAt,
+            hiddenUntil: discussions.hiddenUntil,
+          })
+          .from(discussions)
+          .where(eq(discussions.id, parentLookup[0].discussionId))
+          .limit(1)
+          .for("no key update");
+        if (!discRows[0]) return null;
+        const editRows = await client
+          .select({
+            id: discussionEdits.id,
+            discussionId: discussionEdits.discussionId,
+            author: discussionEdits.editedByUserId,
+            hiddenAt: discussionEdits.hiddenAt,
+            hiddenByUserId: discussionEdits.hiddenByUserId,
+            hiddenReason: discussionEdits.hiddenReason,
+            hiddenUntil: discussionEdits.hiddenUntil,
+          })
+          .from(discussionEdits)
+          .where(
+            and(eq(discussionEdits.id, targetId), eq(discussionEdits.discussionId, discRows[0].id)),
+          )
+          .limit(1)
+          .for("no key update");
+        if (!editRows[0]) return null;
+        return {
+          id: editRows[0].id,
+          docoId: discRows[0].docoId,
+          discussionId: editRows[0].discussionId,
+          discussionRef: { number: discRows[0].number, title: discRows[0].title },
+          replyId: null,
+          authorUserId: editRows[0].author,
+          isVisible:
+            contentRowIsVisible({
+              hiddenAt: editRows[0].hiddenAt,
+              hiddenUntil: editRows[0].hiddenUntil,
+            }) &&
+            contentRowIsVisible({
+              hiddenAt: discRows[0].hiddenAt,
+              hiddenUntil: discRows[0].hiddenUntil,
+            }),
+          targetHide: {
+            hiddenAt: editRows[0].hiddenAt,
+            hiddenByUserId: editRows[0].hiddenByUserId,
+            hiddenReason: editRows[0].hiddenReason,
+            hiddenUntil: editRows[0].hiddenUntil,
+          },
+          editHistoryTarget: { kind: "discussion", id: editRows[0].discussionId },
+        };
+      }
+      const r = await client
         .select({
+          id: discussionEdits.id,
           docoId: discussions.docoId,
+          number: discussions.number,
+          title: discussions.title,
           author: discussionEdits.editedByUserId,
           discussionId: discussionEdits.discussionId,
+          editHiddenAt: discussionEdits.hiddenAt,
+          editHiddenUntil: discussionEdits.hiddenUntil,
+          discHiddenAt: discussions.hiddenAt,
+          discHiddenUntil: discussions.hiddenUntil,
         })
         .from(discussionEdits)
         .innerJoin(discussions, eq(discussions.id, discussionEdits.discussionId))
@@ -144,18 +425,135 @@ export async function resolveTarget(
         .limit(1);
       return r[0]
         ? {
+            id: r[0].id,
             docoId: r[0].docoId,
+            discussionId: r[0].discussionId,
+            discussionRef: { number: r[0].number, title: r[0].title },
+            replyId: null,
             authorUserId: r[0].author,
+            isVisible:
+              contentRowIsVisible({
+                hiddenAt: r[0].editHiddenAt,
+                hiddenUntil: r[0].editHiddenUntil,
+              }) &&
+              contentRowIsVisible({
+                hiddenAt: r[0].discHiddenAt,
+                hiddenUntil: r[0].discHiddenUntil,
+              }),
             editHistoryTarget: { kind: "discussion", id: r[0].discussionId },
           }
         : null;
     }
     case "discussion_reply_edit": {
-      const r = await db
+      if (lock) {
+        const parentLookup = await client
+          .select({
+            replyId: discussionReplyEdits.discussionReplyId,
+            discussionId: discussionReplies.discussionId,
+          })
+          .from(discussionReplyEdits)
+          .innerJoin(
+            discussionReplies,
+            eq(discussionReplies.id, discussionReplyEdits.discussionReplyId),
+          )
+          .where(eq(discussionReplyEdits.id, targetId))
+          .limit(1);
+        if (!parentLookup[0]) return null;
+        const discRows = await client
+          .select({
+            id: discussions.id,
+            docoId: discussions.docoId,
+            number: discussions.number,
+            title: discussions.title,
+            hiddenAt: discussions.hiddenAt,
+            hiddenUntil: discussions.hiddenUntil,
+          })
+          .from(discussions)
+          .where(eq(discussions.id, parentLookup[0].discussionId))
+          .limit(1)
+          .for("no key update");
+        if (!discRows[0]) return null;
+        const replyRows = await client
+          .select({
+            id: discussionReplies.id,
+            discussionId: discussionReplies.discussionId,
+            hiddenAt: discussionReplies.hiddenAt,
+            hiddenUntil: discussionReplies.hiddenUntil,
+          })
+          .from(discussionReplies)
+          .where(
+            and(
+              eq(discussionReplies.id, parentLookup[0].replyId),
+              eq(discussionReplies.discussionId, discRows[0].id),
+            ),
+          )
+          .limit(1)
+          .for("no key update");
+        if (!replyRows[0]) return null;
+        const editRows = await client
+          .select({
+            id: discussionReplyEdits.id,
+            replyId: discussionReplyEdits.discussionReplyId,
+            author: discussionReplyEdits.editedByUserId,
+            hiddenAt: discussionReplyEdits.hiddenAt,
+            hiddenByUserId: discussionReplyEdits.hiddenByUserId,
+            hiddenReason: discussionReplyEdits.hiddenReason,
+            hiddenUntil: discussionReplyEdits.hiddenUntil,
+          })
+          .from(discussionReplyEdits)
+          .where(
+            and(
+              eq(discussionReplyEdits.id, targetId),
+              eq(discussionReplyEdits.discussionReplyId, replyRows[0].id),
+            ),
+          )
+          .limit(1)
+          .for("no key update");
+        if (!editRows[0]) return null;
+        return {
+          id: editRows[0].id,
+          docoId: discRows[0].docoId,
+          discussionId: replyRows[0].discussionId,
+          discussionRef: { number: discRows[0].number, title: discRows[0].title },
+          replyId: editRows[0].replyId,
+          authorUserId: editRows[0].author,
+          isVisible:
+            contentRowIsVisible({
+              hiddenAt: editRows[0].hiddenAt,
+              hiddenUntil: editRows[0].hiddenUntil,
+            }) &&
+            contentRowIsVisible({
+              hiddenAt: replyRows[0].hiddenAt,
+              hiddenUntil: replyRows[0].hiddenUntil,
+            }) &&
+            contentRowIsVisible({
+              hiddenAt: discRows[0].hiddenAt,
+              hiddenUntil: discRows[0].hiddenUntil,
+            }),
+          targetHide: {
+            hiddenAt: editRows[0].hiddenAt,
+            hiddenByUserId: editRows[0].hiddenByUserId,
+            hiddenReason: editRows[0].hiddenReason,
+            hiddenUntil: editRows[0].hiddenUntil,
+          },
+          editHistoryTarget: { kind: "reply", id: editRows[0].replyId },
+        };
+      }
+      const r = await client
         .select({
+          id: discussionReplyEdits.id,
           docoId: discussions.docoId,
+          discussionId: discussionReplies.discussionId,
+          number: discussions.number,
+          title: discussions.title,
           author: discussionReplyEdits.editedByUserId,
           replyId: discussionReplyEdits.discussionReplyId,
+          editHiddenAt: discussionReplyEdits.hiddenAt,
+          editHiddenUntil: discussionReplyEdits.hiddenUntil,
+          replyHiddenAt: discussionReplies.hiddenAt,
+          replyHiddenUntil: discussionReplies.hiddenUntil,
+          discHiddenAt: discussions.hiddenAt,
+          discHiddenUntil: discussions.hiddenUntil,
         })
         .from(discussionReplyEdits)
         .innerJoin(
@@ -167,13 +565,56 @@ export async function resolveTarget(
         .limit(1);
       return r[0]
         ? {
+            id: r[0].id,
             docoId: r[0].docoId,
+            discussionId: r[0].discussionId,
+            discussionRef: { number: r[0].number, title: r[0].title },
+            replyId: r[0].replyId,
             authorUserId: r[0].author,
+            isVisible:
+              contentRowIsVisible({
+                hiddenAt: r[0].editHiddenAt,
+                hiddenUntil: r[0].editHiddenUntil,
+              }) &&
+              contentRowIsVisible({
+                hiddenAt: r[0].replyHiddenAt,
+                hiddenUntil: r[0].replyHiddenUntil,
+              }) &&
+              contentRowIsVisible({
+                hiddenAt: r[0].discHiddenAt,
+                hiddenUntil: r[0].discHiddenUntil,
+              }),
             editHistoryTarget: { kind: "reply", id: r[0].replyId },
           }
         : null;
     }
   }
+}
+
+// Every `/api/discussions/edits/{kind}/{id}` target whose public response
+// changes when `targetType`/`target` is hidden, redacted, or unhidden. Hiding
+// a discussion hides its replies' edit-history endpoints too (including replies
+// with no edits, whose cached `200 {"versions":[]}` turns into a 404), so
+// include every reply belonging to that thread. Note: Cloudflare purges 30 URLs
+// per API call, so threads with ~1,400+ replies may hit the Workers free-tier
+// 50-subrequest budget on the tail; thread/list URLs are ordered first.
+export async function listAffectedEditHistoryTargets(
+  targetType: ModerationTargetType,
+  target: Pick<ResolvedTarget, "id" | "editHistoryTarget">,
+  client: DbClient = db,
+): Promise<EditHistoryTarget[]> {
+  const out: EditHistoryTarget[] = [];
+  if (target.editHistoryTarget !== undefined) out.push(target.editHistoryTarget);
+  if (targetType === "discussion") {
+    const replies = await client
+      .select({ id: discussionReplies.id })
+      .from(discussionReplies)
+      .where(eq(discussionReplies.discussionId, target.id));
+    for (const reply of replies) {
+      out.push({ kind: "reply", id: reply.id });
+    }
+  }
+  return out;
 }
 
 // The user who can moderate a doco at the org level (platform admins are
@@ -198,8 +639,14 @@ export async function hideContent(
   targetId: string,
   byUserId: string,
   reason: string,
+  hiddenAt: Date = new Date(),
 ): Promise<void> {
-  const values = { hiddenAt: new Date(), hiddenByUserId: byUserId, hiddenReason: reason };
+  const values = {
+    hiddenAt,
+    hiddenByUserId: byUserId,
+    hiddenReason: reason,
+    hiddenUntil: null,
+  };
   switch (targetType) {
     case "discussion":
       await tx.update(discussions).set(values).where(eq(discussions.id, targetId));
@@ -259,7 +706,9 @@ export async function unhideContent(
 // part (a leaked secret, someone's private data) while preserving as much of the
 // content as possible. `newBody` replaces the original, which is destroyed; the
 // redacted version stays publicly visible. Irreversible (the original is gone).
-// Clears any prior hide so the redacted content is visible. No-op for versions.
+// Clears any prior hide so the redacted content is visible and advances
+// redactedAt monotonically so redaction round trips invalidate prior revision
+// tokens. No-op for versions.
 export async function redactContent(
   tx: Tx,
   targetType: ModerationTargetType,
@@ -268,9 +717,8 @@ export async function redactContent(
   reason: string,
   newBody: string,
 ): Promise<void> {
-  const redactState = {
+  const baseRedactState = {
     isRedacted: true,
-    redactedAt: new Date(),
     redactedByUserId: byUserId,
     redactedReason: reason,
     hiddenAt: null,
@@ -282,25 +730,41 @@ export async function redactContent(
     case "discussion":
       await tx
         .update(discussions)
-        .set({ bodyText: newBody, ...redactState })
+        .set({
+          bodyText: newBody,
+          redactedAt: sql`greatest(now(), coalesce(${discussions.redactedAt} + interval '1 millisecond', now()))`,
+          ...baseRedactState,
+        })
         .where(eq(discussions.id, targetId));
       return;
     case "discussion_reply":
       await tx
         .update(discussionReplies)
-        .set({ bodyText: newBody, ...redactState })
+        .set({
+          bodyText: newBody,
+          redactedAt: sql`greatest(now(), coalesce(${discussionReplies.redactedAt} + interval '1 millisecond', now()))`,
+          ...baseRedactState,
+        })
         .where(eq(discussionReplies.id, targetId));
       return;
     case "discussion_edit":
       await tx
         .update(discussionEdits)
-        .set({ priorBodyText: newBody, ...redactState })
+        .set({
+          priorBodyText: newBody,
+          redactedAt: sql`greatest(now(), coalesce(${discussionEdits.redactedAt} + interval '1 millisecond', now()))`,
+          ...baseRedactState,
+        })
         .where(eq(discussionEdits.id, targetId));
       return;
     case "discussion_reply_edit":
       await tx
         .update(discussionReplyEdits)
-        .set({ priorBodyText: newBody, ...redactState })
+        .set({
+          priorBodyText: newBody,
+          redactedAt: sql`greatest(now(), coalesce(${discussionReplyEdits.redactedAt} + interval '1 millisecond', now()))`,
+          ...baseRedactState,
+        })
         .where(eq(discussionReplyEdits.id, targetId));
       return;
     case "version":
@@ -316,6 +780,14 @@ function notificationBody(text: string, targetUrl: string | undefined): string {
 [Open it](${targetUrl}){ .md-button .md-button--primary }`;
 }
 
+function canonicalTargetUrl(
+  baseUrl: string | undefined,
+  target: Pick<ResolvedTarget, "replyId">,
+): string | undefined {
+  if (baseUrl === undefined) return undefined;
+  return target.replyId !== null ? `${baseUrl}#comment-${target.replyId}` : baseUrl;
+}
+
 export type ReportResult = { ok: true } | { ok: false; reason: "not_found" | "invalid_reason" };
 
 // Files a report. Logged-in callers only (enforced at the action). Records the
@@ -325,6 +797,7 @@ export type ReportResult = { ok: true } | { ok: false; reason: "not_found" | "in
 export async function submitReport(args: {
   targetType: ModerationTargetType;
   targetId: string;
+  scope: ModerationTargetScope;
   reportedByUserId: string;
   reason: string;
   details: string;
@@ -332,12 +805,15 @@ export async function submitReport(args: {
 }): Promise<ReportResult> {
   if (!isReportReason(args.reason)) return { ok: false, reason: "invalid_reason" };
   const target = await resolveTarget(args.targetType, args.targetId);
-  if (target === null) return { ok: false, reason: "not_found" };
+  if (
+    target === null ||
+    !target.isVisible ||
+    !targetMatchesScope(args.targetType, target, args.scope)
+  ) {
+    return { ok: false, reason: "not_found" };
+  }
 
-  const targetMatch = and(
-    eq(reports.targetType, args.targetType),
-    eq(reports.targetId, args.targetId),
-  );
+  const targetMatch = and(eq(reports.targetType, args.targetType), eq(reports.targetId, target.id));
   const dismissed = await db
     .select({ c: count() })
     .from(reports)
@@ -350,13 +826,14 @@ export async function submitReport(args: {
 
   await db.insert(reports).values({
     targetType: args.targetType,
-    targetId: args.targetId,
+    targetId: target.id,
     reportedByUserId: args.reportedByUserId,
     reason: args.reason,
     details: args.details.length > 0 ? args.details : null,
     dismissalThenReReportCount: dismissed[0]?.c ?? 0,
   });
 
+  const resolvedUrl = canonicalTargetUrl(args.targetUrl, target);
   if (
     openExisting.length === 0 &&
     target.authorUserId !== null &&
@@ -369,10 +846,10 @@ export async function submitReport(args: {
       preview: "It's under review. We never share who reported content.",
       bodyMarkdown: notificationBody(
         "Some of your content was reported and is now under review. We don't share who reported it or the specific reason while the review is open. If we take any action, you'll hear from us here.",
-        args.targetUrl,
+        resolvedUrl,
       ),
-      linkUrl: args.targetUrl ?? null,
-      relatedRecordId: args.targetId,
+      linkUrl: resolvedUrl ?? null,
+      relatedRecordId: target.id,
     });
   }
 
@@ -384,7 +861,8 @@ export type DeletionRequestResult =
       ok: true;
       hidden: boolean;
       wasDiscussion: boolean;
-      editHistoryTarget?: { kind: "discussion" | "reply"; id: string };
+      discussionRef?: { number: number; title: string };
+      editHistoryTargets: EditHistoryTarget[];
     }
   | { ok: false; reason: "not_found" | "forbidden" | "invalid_reason" };
 
@@ -397,13 +875,20 @@ export type DeletionRequestResult =
 export async function fileDeletionRequest(args: {
   targetType: ModerationTargetType;
   targetId: string;
+  scope: ModerationTargetScope;
   reason: string;
   details: string;
   user: { id: string; isPlatformAdmin: boolean };
   targetUrl?: string;
 }): Promise<DeletionRequestResult> {
   const target = await resolveTarget(args.targetType, args.targetId);
-  if (target === null) return { ok: false, reason: "not_found" };
+  if (
+    target === null ||
+    !target.isVisible ||
+    !targetMatchesScope(args.targetType, target, args.scope)
+  ) {
+    return { ok: false, reason: "not_found" };
+  }
 
   const ownerAdmin = await getDocoOwnerOrgAdminUserId(target.docoId);
   const isAuthor = target.authorUserId !== null && target.authorUserId === args.user.id;
@@ -421,51 +906,96 @@ export async function fileDeletionRequest(args: {
   const hidden = isHideableTarget(args.targetType);
   const notifyAuthor =
     hidden && target.authorUserId !== null && target.authorUserId !== args.user.id;
+  const resolvedUrl = canonicalTargetUrl(args.targetUrl, target);
 
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx): Promise<DeletionRequestResult> => {
+    // Re-check visibility under row lock so a concurrent staff hide cannot be
+    // overwritten by a user/org-mod deletion request (and later unhidden on deny).
+    const locked = await resolveTarget(args.targetType, target.id, {
+      tx,
+      lockForUpdate: hidden,
+    });
+    if (
+      locked === null ||
+      !locked.isVisible ||
+      !targetMatchesScope(args.targetType, locked, args.scope)
+    ) {
+      return { ok: false, reason: "not_found" };
+    }
+
+    const now = new Date();
+    if (hidden) {
+      // Close any legacy pending deletion request left behind before a prior
+      // unhide or redaction so denying an older request can never undo this hide.
+      await tx
+        .update(deletionRequests)
+        .set({
+          status: "denied",
+          resolvedAt: now,
+          resolutionNotes: "Superseded by newer deletion request",
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(deletionRequests.targetType, args.targetType),
+            eq(deletionRequests.targetId, locked.id),
+            eq(deletionRequests.status, "pending"),
+          ),
+        );
+    }
+
     const inserted = await tx
       .insert(deletionRequests)
       .values({
         targetType: args.targetType,
-        targetId: args.targetId,
+        targetId: locked.id,
         requestedByUserId: args.user.id,
         reason: args.reason,
         details: args.details.length > 0 ? args.details : null,
+        createdAt: now,
+        updatedAt: now,
       })
       .returning({ id: deletionRequests.id });
     const requestId = inserted[0].id;
 
-    if (hidden) await hideContent(tx, args.targetType, args.targetId, args.user.id, args.reason);
+    if (hidden) await hideContent(tx, args.targetType, locked.id, args.user.id, args.reason, now);
 
     await tx.insert(moderationActions).values({
       actorUserId: args.user.id,
       actionType: "requested_deletion",
       targetType: args.targetType,
-      targetId: args.targetId,
+      targetId: locked.id,
       relatedRequestId: requestId,
       reason: args.reason,
     });
 
-    if (notifyAuthor && target.authorUserId !== null) {
+    if (notifyAuthor && locked.authorUserId !== null) {
       await tx.insert(inboxMessages).values({
-        userId: target.authorUserId,
+        userId: locked.authorUserId,
         kind: "content_hidden",
         subject: "Your content was hidden pending review",
         preview: "A moderator requested its removal. Platform staff will review.",
         bodyMarkdown: notificationBody(
           "A moderator requested the removal of some of your content, so it has been hidden while platform staff review the request. If the request is denied, your content will become visible again.",
-          args.targetUrl,
+          resolvedUrl,
         ),
-        linkUrl: args.targetUrl ?? null,
-        relatedRecordId: args.targetId,
+        linkUrl: resolvedUrl ?? null,
+        relatedRecordId: locked.id,
       });
     }
-  });
 
-  return {
-    ok: true,
-    hidden,
-    wasDiscussion: args.targetType === "discussion",
-    editHistoryTarget: target.editHistoryTarget,
-  };
+    // Resolve dependent edit-history purge keys inside the transaction so a DB
+    // read error rolls back atomically instead of failing post-commit without purging.
+    const editHistoryTargets = hidden
+      ? await listAffectedEditHistoryTargets(args.targetType, locked, tx)
+      : [];
+
+    return {
+      ok: true,
+      hidden,
+      wasDiscussion: args.targetType === "discussion",
+      discussionRef: locked.discussionRef,
+      editHistoryTargets,
+    };
+  });
 }

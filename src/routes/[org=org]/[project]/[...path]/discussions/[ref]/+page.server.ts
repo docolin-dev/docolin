@@ -70,15 +70,6 @@ function parseThreadTargetType(raw: string): ModerationTargetType | null {
   return null;
 }
 
-// Deep-link a target's notification to where it lives in the thread.
-function targetUrlFor(
-  threadUrl: string,
-  targetType: ModerationTargetType,
-  targetId: string,
-): string {
-  return targetType === "discussion_reply" ? `${threadUrl}#comment-${targetId}` : threadUrl;
-}
-
 export const load: PageServerLoad = async ({ params, url, setHeaders, isDataRequest }) => {
   const number = parseDiscussionNumber(params.ref);
   if (number === null) error(404);
@@ -135,14 +126,17 @@ export const load: PageServerLoad = async ({ params, url, setHeaders, isDataRequ
 };
 
 interface ActionContext {
+  orgSlug: string;
+  projectSlug: string;
+  pathFromProjectRoot: string;
   disc: { id: string; number: number; title: string };
   canModerate: boolean;
   threadUrl: string;
 }
 
 // Shared action preamble: resolve project + doco, parse the number from the
-// URL ref, load the discussion's identity, and compute moderation rights.
-// Returns null on any miss (caller turns it into a 404 fail).
+// URL ref, load the visible discussion's identity, and compute canonical URL
+// coordinates and moderation rights. Returns null on any miss (404 fail).
 async function actionContext(
   params: { org: string; project: string; path: string; ref: string },
   user: { id: string; isPlatformAdmin: boolean },
@@ -158,17 +152,28 @@ async function actionContext(
     user,
     ownerOrgAdminUserId: proj.ownerOrgAdminUserId,
   });
-  const threadUrl = `/${params.org}/${params.project}/${params.path}/discussions/${discussionRef(disc.number, disc.title)}`;
-  return { disc, canModerate, threadUrl };
+  const pathFromProjectRoot = pathFromSourcePath(
+    docoIdRow.pathInSource ?? rebuildPathInSource(params.path, proj.subpath),
+    proj.subpath,
+  );
+  const ref = discussionRef(disc.number, disc.title);
+  const threadUrl = `/${proj.orgSlug}/${proj.projectSlug}/${encodeDocoUrlPath(pathFromProjectRoot)}/discussions/${encodeURIComponent(ref)}`;
+  return {
+    orgSlug: proj.orgSlug,
+    projectSlug: proj.projectSlug,
+    pathFromProjectRoot,
+    disc,
+    canModerate,
+    threadUrl,
+  };
 }
 
 // Purge the thread page and its list (status / title / body changes show up in
-// both). Best-effort, fired in the background. Uses the ref built from the
-// pre-edit title, which is the URL that was cached, plus any extra URLs (such
-// as `/api/discussions/edits/...` or a renamed canonical ref).
+// both). Best-effort, fired in the background. Uses canonical coordinates and
+// the ref built from the pre-edit title (the URL that was cached), plus any
+// extra URLs (such as `/api/discussions/edits/...` or a renamed canonical ref).
 function purgeThread(
   platform: App.Platform | undefined,
-  params: { org: string; project: string; path: string },
   ctx: ActionContext,
   extraUrls: string[] = [],
 ): void {
@@ -176,15 +181,15 @@ function purgeThread(
   platform?.context.waitUntil(
     purgeCacheUrls([
       ...discussionUrls({
-        orgSlug: params.org,
-        projectSlug: params.project,
-        pathFromProjectRoot: params.path,
+        orgSlug: ctx.orgSlug,
+        projectSlug: ctx.projectSlug,
+        pathFromProjectRoot: ctx.pathFromProjectRoot,
         ref,
       }),
       ...discussionUrls({
-        orgSlug: params.org,
-        projectSlug: params.project,
-        pathFromProjectRoot: params.path,
+        orgSlug: ctx.orgSlug,
+        projectSlug: ctx.projectSlug,
+        pathFromProjectRoot: ctx.pathFromProjectRoot,
       }),
       ...extraUrls,
     ]),
@@ -240,15 +245,15 @@ export const actions = {
         ),
         purgeCacheUrls([
           ...discussionUrls({
-            orgSlug: params.org,
-            projectSlug: params.project,
-            pathFromProjectRoot: params.path,
+            orgSlug: ctx.orgSlug,
+            projectSlug: ctx.projectSlug,
+            pathFromProjectRoot: ctx.pathFromProjectRoot,
             ref: discussionRef(ctx.disc.number, ctx.disc.title),
           }),
           ...discussionUrls({
-            orgSlug: params.org,
-            projectSlug: params.project,
-            pathFromProjectRoot: params.path,
+            orgSlug: ctx.orgSlug,
+            projectSlug: ctx.projectSlug,
+            pathFromProjectRoot: ctx.pathFromProjectRoot,
           }),
         ]),
       ]),
@@ -283,7 +288,7 @@ export const actions = {
 
     // Counts render into the cached thread HTML; purge it like a reply would.
     // The list page doesn't show reactions, so the thread URLs suffice.
-    purgeThread(platform, params, ctx);
+    purgeThread(platform, ctx);
     return { action: "react", ok: true };
   },
 
@@ -320,18 +325,23 @@ export const actions = {
       });
     }
     const extraUrls = [discussionEditHistoryUrl("discussion", ctx.disc.id)];
+    const preflightRef = discussionRef(ctx.disc.number, ctx.disc.title);
+    const previousRef = discussionRef(ctx.disc.number, res.previousTitle);
     const newRef = discussionRef(ctx.disc.number, title);
-    if (newRef !== discussionRef(ctx.disc.number, ctx.disc.title)) {
+    const extraRefs = new Set<string>();
+    if (previousRef !== preflightRef) extraRefs.add(previousRef);
+    if (newRef !== preflightRef) extraRefs.add(newRef);
+    for (const ref of extraRefs) {
       extraUrls.push(
         ...discussionUrls({
-          orgSlug: params.org,
-          projectSlug: params.project,
-          pathFromProjectRoot: params.path,
-          ref: newRef,
+          orgSlug: ctx.orgSlug,
+          projectSlug: ctx.projectSlug,
+          pathFromProjectRoot: ctx.pathFromProjectRoot,
+          ref,
         }),
       );
     }
-    purgeThread(platform, params, ctx, extraUrls);
+    purgeThread(platform, ctx, extraUrls);
     return { action: "editDiscussion", ok: true };
   },
 
@@ -355,6 +365,7 @@ export const actions = {
     if (ctx === null) return fail(404, { action: "editReply", error: "generic" });
 
     const res = await editReply({
+      discussionId: ctx.disc.id,
       replyId,
       bodyText: body,
       userId: locals.dbUser.id,
@@ -365,7 +376,7 @@ export const actions = {
         error: res.reason,
       });
     }
-    purgeThread(platform, params, ctx, [discussionEditHistoryUrl("reply", res.id)]);
+    purgeThread(platform, ctx, [discussionEditHistoryUrl("reply", res.id)]);
     return { action: "editReply", ok: true };
   },
 
@@ -398,7 +409,7 @@ export const actions = {
         actorUserId: locals.dbUser.id,
       }),
     );
-    purgeThread(platform, params, ctx);
+    purgeThread(platform, ctx);
     return { action: "setStatus", ok: true };
   },
 
@@ -424,7 +435,7 @@ export const actions = {
         error: res.reason,
       });
     }
-    purgeThread(platform, params, ctx);
+    purgeThread(platform, ctx);
     return { action: "setAnswer", ok: true };
   },
 
@@ -447,7 +458,7 @@ export const actions = {
         error: res.reason,
       });
     }
-    purgeThread(platform, params, ctx);
+    purgeThread(platform, ctx);
     return { action: "setPinned", ok: true };
   },
 
@@ -472,10 +483,11 @@ export const actions = {
     const res = await submitReport({
       targetType,
       targetId,
+      scope: { kind: "discussion", discussionId: ctx.disc.id },
       reportedByUserId: locals.dbUser.id,
       reason,
       details,
-      targetUrl: targetUrlFor(ctx.threadUrl, targetType, targetId),
+      targetUrl: ctx.threadUrl,
     });
     if (!res.ok) {
       return fail(res.reason === "invalid_reason" ? 400 : 404, {
@@ -508,10 +520,11 @@ export const actions = {
     const res = await fileDeletionRequest({
       targetType,
       targetId,
+      scope: { kind: "discussion", discussionId: ctx.disc.id },
       reason,
       details,
       user: { id: locals.dbUser.id, isPlatformAdmin: locals.dbUser.isPlatformAdmin },
-      targetUrl: targetUrlFor(ctx.threadUrl, targetType, targetId),
+      targetUrl: ctx.threadUrl,
     });
     if (!res.ok) {
       return fail(res.reason === "forbidden" ? 403 : res.reason === "invalid_reason" ? 400 : 404, {
@@ -520,15 +533,32 @@ export const actions = {
       });
     }
 
-    const extraUrls =
-      res.editHistoryTarget !== undefined
-        ? [discussionEditHistoryUrl(res.editHistoryTarget.kind, res.editHistoryTarget.id)]
-        : [];
-    purgeThread(platform, params, ctx, extraUrls);
+    const preflightRef = discussionRef(ctx.disc.number, ctx.disc.title);
+    const extraUrls: string[] = [];
+    if (res.discussionRef !== undefined) {
+      const lockedRef = discussionRef(res.discussionRef.number, res.discussionRef.title);
+      if (lockedRef !== preflightRef) {
+        extraUrls.push(
+          ...discussionUrls({
+            orgSlug: ctx.orgSlug,
+            projectSlug: ctx.projectSlug,
+            pathFromProjectRoot: ctx.pathFromProjectRoot,
+            ref: lockedRef,
+          }),
+        );
+      }
+    }
+    extraUrls.push(...res.editHistoryTargets.map((t) => discussionEditHistoryUrl(t.kind, t.id)));
+    purgeThread(platform, ctx, extraUrls);
     // The original post being deleted hides the whole thread; nothing left to
     // show, so return to the doco's discussion list.
     if (res.wasDiscussion) {
-      redirect(303, localizeHref(`/${params.org}/${params.project}/${params.path}/discussions`));
+      redirect(
+        303,
+        localizeHref(
+          `/${ctx.orgSlug}/${ctx.projectSlug}/${encodeDocoUrlPath(ctx.pathFromProjectRoot)}/discussions`,
+        ),
+      );
     }
     return { action: "requestDeletion", ok: true };
   },

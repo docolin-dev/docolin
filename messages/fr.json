@@ -1043,6 +1043,7 @@
   "admin_moderation_redact_help": "Caviardez le contenu fautif et conservez le reste. L'original est détruit ; cette version caviardée reste visible.",
   "admin_moderation_redact_save": "Enregistrer le caviardage",
   "admin_moderation_redact_cancel": "Annuler",
+  "admin_moderation_redact_stale": "Ce contenu a été modifié pendant que vous le consultiez. Rechargez la file pour vérifier la dernière version et son historique avant de caviarder.",
   "admin_moderation_action_dismiss": "Rejeter",
   "admin_moderation_action_hide": "Masquer",
   "admin_moderation_action_unhide": "Afficher",
