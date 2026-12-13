@@ -35,6 +35,7 @@ export interface DocoVersionSummary {
 export interface DocoViewDoco {
   id: string;
   versionId: string;
+  analyticsToken?: string | null;
   title: string;
   description: string | null;
   kind: string;

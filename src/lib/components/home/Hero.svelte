@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { createSearchReporter } from "$lib/client/search-reporter";
+  const reporter = createSearchReporter("hero");
   import { onMount } from "svelte";
   import { m } from "$paraglide/messages";
   import { goto } from "$app/navigation";
@@ -32,6 +34,7 @@
     title: string;
     href: string;
     kindPath: string;
+    searchToken?: string | null;
     pangoScore: number | null;
   }
 
@@ -61,27 +64,41 @@
       return;
     }
     controller = new AbortController();
+    const active = controller,
+      report = reporter.begin();
     loading = true;
     try {
       const params = new URLSearchParams({ q, mode: "lexical", limit: "5", lang: getLocale() });
       const res = await fetch(`/api/search?${params.toString()}`, { signal: controller.signal });
       if (res.ok) {
         const data = (await res.json()) as { results: HeroResult[] };
+        if (active.signal.aborted) return;
+        report(data.results);
         results = data.results;
         highlighted = -1;
       }
     } catch {
       // Aborted (newer keystroke) or offline: keep the last results on screen.
     } finally {
-      loading = false;
+      if (!active.signal.aborted) loading = false;
     }
   }
 
   // Debounced lexical fetch as the visitor types (the instant path).
   $effect(() => {
     const q = query;
+    if (!panelOpen) {
+      if (!trimmed) results = [];
+      loading = false;
+      return;
+    }
     clearTimeout(debounce);
     debounce = setTimeout(() => void runSearch(q), 120);
+    return () => {
+      controller?.abort();
+      reporter.cancel();
+      clearTimeout(debounce);
+    };
   });
 
   function navigateTo(href: string): void {
@@ -108,6 +125,7 @@
       // A plain Enter (nothing picked) opens the full results page; a picked
       // result (via arrow/tab) navigates straight to that guide.
       if (highlighted >= 0 && highlighted < results.length) {
+        reporter.click(results[highlighted].searchToken, highlighted);
         navigateTo(results[highlighted].href);
       } else {
         navigateTo(seeAllHref);
@@ -303,6 +321,8 @@
 
             {#each results as result, i (result.href)}
               <a
+                data-rank={i}
+                data-search-token={result.searchToken}
                 href={localizeHref(result.href)}
                 role="option"
                 aria-selected={highlighted === i}

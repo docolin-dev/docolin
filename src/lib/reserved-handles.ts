@@ -209,6 +209,7 @@ const SYSTEM_NAMES_LIST = [
   "profile",
   "profiles",
   "search",
+  "stats",
   "self",
   "settings",
   "showcase",

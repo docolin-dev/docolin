@@ -69,7 +69,7 @@ import { rehypeSanitizeUrls } from "./sanitize.ts";
 //    off; wait for the new build to actually serve before resyncing.
 // 7: file trees ({ .tree } lists, incl. the .annotate combination).
 // 8: scrollable .doco-table-frame + column hints + header copy/select overlay + card min-w-0 + icon data-icon.
-export const RENDERER_VERSION = "8";
+export const RENDERER_VERSION = "9";
 
 /** Shiki dual theme: light + dark emitted together as CSS variables
  *  (`defaultColor: false`), so rendered code switches with the `.dark` class with

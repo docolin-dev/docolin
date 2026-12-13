@@ -235,6 +235,14 @@ export function svelteKitDataUrl(pageUrl: URL): string {
   return dataUrl.href;
 }
 
+// A remote sync can transfer this path without a mutation in this tab.
+// The edge can purge its copy, but a tab snapshot would outlive the purge.
+function isDocoStatsData(url: URL): boolean {
+  const path = deLocalizeUrl(url).pathname;
+  const suffix = path.endsWith(DATA_SUFFIX) ? DATA_SUFFIX : "__data.json";
+  return path.startsWith("/stats/") && path.slice(0, -suffix.length).split("/").length >= 5;
+}
+
 /** Returns true when a URL is a canonical same-origin SvelteKit `__data.json`
  *  request eligible for the tab-scoped cache. */
 export function isCanonicalDataRequestUrl(url: URL, origin: string): boolean {
@@ -242,6 +250,7 @@ export function isCanonicalDataRequestUrl(url: URL, origin: string): boolean {
   if (!url.pathname.endsWith(DATA_SUFFIX) && !url.pathname.endsWith(HTML_DATA_SUFFIX)) {
     return false;
   }
+  if (isDocoStatsData(url)) return false;
   let sawInvalidated = false;
   for (const [key, value] of url.searchParams.entries()) {
     if (key === INVALIDATED_PARAM && value === "01") {
@@ -668,6 +677,7 @@ export function createDataPrefetchCache(options: DataPrefetchCacheOptions): Data
   }
 
   async function warm(dataUrl: string): Promise<void> {
+    if (isDocoStatsData(new URL(dataUrl, origin))) return;
     const key = stripHash(dataUrl);
     if (getFresh(key) !== null || inFlight.has(key) || isNegativelyCached(key)) return;
 
@@ -799,6 +809,8 @@ export function createDataPrefetchCache(options: DataPrefetchCacheOptions): Data
       parsed = null;
     }
 
+    if (method === "POST" && parsed?.origin === origin && parsed.pathname === "/api/e")
+      return baseFetch(input, init);
     if (!SAFE_READ_METHODS.has(method)) {
       if (parsed !== null && parsed.origin === origin) {
         invalidateAll();

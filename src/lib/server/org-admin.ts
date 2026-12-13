@@ -9,6 +9,7 @@ import {
   projects,
   users,
 } from "$lib/server/db/schema";
+import { captureRootStatsUrls, captureStatsUrls, purgeCacheUrls } from "$lib/sync/cache-purge";
 import type { ForgeProvider } from "$lib/git/forge";
 
 // Org administration: members, rename, delete. Authority model matches the
@@ -217,18 +218,19 @@ export async function deleteProject(projectId: string): Promise<void> {
  *  are un-deleted, files no longer there stay deleted. `lastSyncedCommit` is
  *  deliberately left intact; force=true on the re-sync re-processes the whole
  *  tree regardless of it, so a recreate with no new commits still un-tombstones
- *  what is present. */
+ *  what is present. The caller purges the returned URLs after enqueueing the sync. */
 export async function reviveGitProject(
   projectId: string,
   displayName: string | null,
   repo: { provider: ForgeProvider; repoUrl: string; defaultBranch: string; subpath: string | null },
-): Promise<void> {
+): Promise<string[]> {
   const now = new Date();
-  await db.transaction(async (tx) => {
+  return await db.transaction(async (tx) => {
     await tx
       .update(projects)
       .set({ deletedAt: null, displayName, sourceMode: "git", updatedAt: now })
       .where(eq(projects.id, projectId));
+    const keys = await captureRootStatsUrls(tx, projectId, repo.subpath);
     // Upsert the git source atomically. A select-then-insert would let two
     // concurrent revives both see no row and then collide on the unique
     // project_id constraint; a revived-from-native project simply has no row
@@ -252,6 +254,7 @@ export async function reviveGitProject(
           updatedAt: now,
         },
       });
+    return keys;
   });
 }
 
@@ -266,7 +269,8 @@ export async function reviveNativeProject(
   displayName: string | null,
 ): Promise<void> {
   const now = new Date();
-  await db.transaction(async (tx) => {
+  const urls = await db.transaction(async (tx) => {
+    const statsUrls = await captureStatsUrls(tx, { projectId });
     const rows = await tx
       .select({ deletedAt: projects.deletedAt })
       .from(projects)
@@ -287,5 +291,7 @@ export async function reviveNativeProject(
         .set({ deletedAt: null, updatedAt: now })
         .where(and(eq(docos.projectId, projectId), eq(docos.deletedAt, tombstonedAt)));
     }
+    return statsUrls;
   });
+  await purgeCacheUrls(urls);
 }

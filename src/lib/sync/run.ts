@@ -31,7 +31,7 @@ import {
 } from "./process-file";
 import { pathFromSourcePath, publicLatestUrls } from "$lib/doco-urls";
 import { resolveSitemapLinks } from "$lib/doco/resolve-link";
-import { purgeCacheUrls } from "./cache-purge";
+import { captureRootStatsUrls, purgeCacheUrls } from "./cache-purge";
 
 // Top-level sync orchestrator. Invoked by the cron handler, the webhook
 // receiver, and the project-create flow's waitUntil. Loads the project's git
@@ -253,6 +253,8 @@ export async function syncProject(
 // ---------- modes ----------
 
 export interface ModeBase {
+  // The queue endpoint flushes these only after the job and next message are safe.
+  deferredPurges?: string[][];
   bucket: R2Bucket;
   forge: Forge;
   repoUrl: string;
@@ -278,6 +280,8 @@ async function planInitialSync(ctx: ModeBase): Promise<PlanResult> {
     .filter((entry) => entry.type === "blob")
     .map((entry) => entry.path);
 
+  // Resolve the tag before any root-change purge spends the request budget.
+  const versionTag = await resolveTagForSha(ctx.forge, resolvedSha);
   // Mintlify repos convert per-file and take their sidebar from the config's nav;
   // a docolin repo uses the doco_sitemap.yaml cascade.
   const mintlify = await resolveMintlify(ctx, resolvedSha, blobPaths);
@@ -290,7 +294,6 @@ async function planInitialSync(ctx: ModeBase): Promise<PlanResult> {
     else if (mintlify === null && isDocoSitemapFile(path, ctx2.subpath)) sitemapFiles.push(path);
   }
 
-  const versionTag = await resolveTagForSha(ctx.forge, resolvedSha);
   // Validate the docolin sitemap files now (records / clears their per-file
   // errors); a Mintlify nav has no source files to validate. Each drain rebuilds
   // its own resolver, so this one exists only for the validation pass.
@@ -361,29 +364,38 @@ async function resolveMintlify(
   const docsDir = docsDirForConfig(configPath);
   const userSubpath = ctx.subpath !== null && ctx.subpath.length > 0 ? ctx.subpath : null;
   const effectiveSubpath = userSubpath ?? (docsDir.length > 0 ? docsDir : null);
+  let urls: string[] = [];
   if (userSubpath === null && effectiveSubpath !== null) {
     // Persist the auto-detected docs root so later incremental syncs scope to it.
-    await db
-      .update(gitSources)
-      .set({ subpath: effectiveSubpath, updatedAt: new Date() })
-      .where(eq(gitSources.id, ctx.gitSourceId));
+    urls = await db.transaction(async (tx) => {
+      const keys = await captureRootStatsUrls(tx, ctx.projectId, effectiveSubpath);
+      await tx
+        .update(gitSources)
+        .set({ subpath: effectiveSubpath, updatedAt: new Date() })
+        .where(eq(gitSources.id, ctx.gitSourceId));
+      return keys;
+    });
   }
 
-  const fetched = await ctx.forge.fetchFile(ref, configPath);
-  let sitemap: Sitemap | null = null;
-  let iconLibrary: MintlifyIconLibrary = "fontawesome";
-  if (fetched.ok) {
-    const config = parseMintlifyConfig(fetched.content);
-    if (config !== null) {
-      iconLibrary = config.iconLibrary;
-      const nav = navToSitemap(config.navigation, {
-        orgSlug: ctx.orgSlug,
-        projectSlug: ctx.projectSlug,
-      });
-      if (nav.length > 0) sitemap = nav;
+  try {
+    const fetched = await ctx.forge.fetchFile(ref, configPath);
+    let sitemap: Sitemap | null = null;
+    let iconLibrary: MintlifyIconLibrary = "fontawesome";
+    if (fetched.ok) {
+      const config = parseMintlifyConfig(fetched.content);
+      if (config !== null) {
+        iconLibrary = config.iconLibrary;
+        const nav = navToSitemap(config.navigation, {
+          orgSlug: ctx.orgSlug,
+          projectSlug: ctx.projectSlug,
+        });
+        if (nav.length > 0) sitemap = nav;
+      }
     }
+    return { subpath: effectiveSubpath, sitemap, iconLibrary };
+  } finally {
+    if (urls.length) await purgeOrDefer(ctx, urls);
   }
-  return { subpath: effectiveSubpath, sitemap, iconLibrary };
 }
 
 async function findConfigByFetch(ctx: ModeBase, ref: string): Promise<string | null> {
@@ -561,16 +573,23 @@ async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanRes
     };
   }
 
-  // Renames must be processed before adds so the lookup on the OLD path finds the
-  // original doco, not a freshly-inserted one at the same name. They run here at
-  // plan time; the drain only carries the old paths for the finalize cache purge.
-  let renamedCount = 0;
-  for (const rn of toRename) {
-    const result = await processFileRename(rn.oldPath, rn.newPath, ctx2.gitSourceId);
-    if (result.status === "renamed") renamedCount += 1;
-  }
-
+  // Large rename purges can exhaust the Worker's remaining subrequests.
   const versionTag = await resolveTagForSha(ctx2.forge, resolvedSha);
+
+  // Renames must be processed before adds so the lookup on the OLD path finds the
+  // original doco, not a freshly-inserted one at the same name. Each move
+  // commits here. Invalidate both paths even if a later move, validation or
+  // fetch fails. Finalization still purges any newly published content.
+  const movedPaths: string[] = [];
+  try {
+    for (const rn of toRename) {
+      const result = await processFileRename(rn.oldPath, rn.newPath, ctx2.gitSourceId);
+      if (result.status === "renamed") movedPaths.push(rn.oldPath, rn.newPath);
+    }
+  } finally {
+    await purgeChangedDocos(ctx2, movedPaths);
+  }
+  const renamedCount = movedPaths.length / 2;
 
   // processPlanBatch consumes `pending`; finalizePlan applies `deletes` and the
   // sitemap re-resolution carried in changedSitemaps / configChanged.
@@ -975,6 +994,11 @@ function sitemapEqual(a: Sitemap | null, b: Sitemap | null): boolean {
 
 // ---------- cache invalidation ----------
 
+async function purgeOrDefer(ctx: ModeBase, urls: string[]): Promise<void> {
+  if (ctx.deferredPurges) ctx.deferredPurges.push(urls);
+  else await purgeCacheUrls(urls);
+}
+
 // Translate source paths into latest-URL purge targets and fire the CF purge.
 // Best-effort: the underlying call swallows network / API failures so a flaky
 // purge can't crash a successful sync (the doco viewer's stale-while-revalidate
@@ -992,7 +1016,7 @@ async function purgeChangedDocos(ctx: ModeBase, changedPaths: string[]): Promise
       urls.push(url);
     }
   }
-  await purgeCacheUrls(urls);
+  await purgeOrDefer(ctx, urls);
 }
 
 // ---------- error surface ----------

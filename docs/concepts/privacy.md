@@ -23,6 +23,7 @@ docolin:
   aliases: [privacy, setup profile, anonymous reading, no tracking, privacy by design]
 
   prev: ./attribution.md
+  next: ./analytics.md
 ---
 
 # Privacy by design
@@ -46,4 +47,4 @@ The result is personalization that can't follow you around, because it never lea
 
 ## What it never does
 
-No fingerprinting. No third-party trackers. No selling your data. The full account of what docolin collects (the minimum) and what it refuses to do is in the [privacy policy](../privacy.md).
+We use aggregate [reader statistics](./analytics.md), including a yearly network estimate. We do not fingerprint devices, use third-party trackers or sell your personal information. The full account of what docolin collects (the minimum) and what it refuses to do is in the [privacy policy](../privacy.md).

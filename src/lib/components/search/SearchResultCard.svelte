@@ -9,12 +9,13 @@
 
   interface Props {
     result: SearchResult;
+    rank?: number;
     /** The reader's inferred setup tags, so matching applies_to chips stand out. */
     setupTags: string[];
     locale: string;
   }
 
-  let { result, setupTags, locale }: Props = $props();
+  let { rank, result, setupTags, locale }: Props = $props();
 
   const setupSet = $derived(new Set(setupTags));
   // Setup-matching tags first, capped, so the most relevant chips show.
@@ -26,7 +27,7 @@
   const chips = $derived(orderTags(result.appliesTo));
 </script>
 
-<div>
+<div data-rank={rank} data-search-token={rank === undefined ? undefined : result.searchToken}>
   <article
     class="group border-foreground/10 bg-background hover:border-foreground/30 hover:bg-foreground/5 focus-within:border-foreground/30 focus-within:bg-foreground/5 relative border p-5 transition-colors sm:p-6"
   >

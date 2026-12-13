@@ -53,6 +53,7 @@ export interface DocoContent {
   orgSlug: string;
   projectSlug: string;
   pathFromProjectRoot: string;
+  projectId: string;
   docoId: string;
   versionId: string;
   versionNumber: number;
@@ -169,6 +170,7 @@ export async function getDocoContent(
     orgSlug: v.orgSlug,
     projectSlug: v.projectSlug,
     pathFromProjectRoot,
+    projectId: v.projectId,
     docoId: v.docoId,
     versionId: v.versionId,
     versionNumber: v.versionNumber,

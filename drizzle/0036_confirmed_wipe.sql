@@ -1,0 +1,1 @@
+ALTER TABLE "analytics_flush_progress" ADD COLUMN "wipe_confirmed" boolean DEFAULT false NOT NULL;

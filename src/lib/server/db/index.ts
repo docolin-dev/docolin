@@ -1,4 +1,4 @@
-import type { SQL } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { drizzle, type NeonDatabase } from "drizzle-orm/neon-serverless";
 import { Pool, neon, neonConfig, types, type CustomTypesConfig } from "@neondatabase/serverless";
@@ -148,3 +148,30 @@ export const db = new Proxy({} as Db, {
     return typeof value === "function" ? value.bind(current) : value;
   },
 });
+
+export { withBoundedAnalyticsTx, withBoundedAnalyticsRead } from "../analytics/db";
+
+export async function executeHttpBatch(queries: SQL[]): Promise<Record<string, unknown>[][]> {
+  const current = store.getStore();
+  if (!current) throw Error("db accessed outside of a request context");
+  if (!queries.length) return [];
+  const getUrl = current[HTTP_BATCH_URL];
+  if (neonConfig.poolQueryViaFetch && getUrl) {
+    const client = neon(getUrl(), { arrayMode: false, fullResults: true });
+    const prepared = queries.map((query) => {
+      const built = dialect.sqlToQuery(query);
+      return client.query(built.sql, built.params, { types: RAW_TYPES });
+    });
+    const results = await client.transaction(prepared, {
+      isolationLevel: "RepeatableRead",
+      readOnly: true,
+    });
+    return results.map((result) => result.rows);
+  }
+  return current.transaction(async (tx) => {
+    await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
+    const results: Record<string, unknown>[][] = [];
+    for (const query of queries) results.push((await tx.execute(query)).rows);
+    return results;
+  });
+}

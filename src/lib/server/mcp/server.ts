@@ -47,6 +47,9 @@ async function handleOne(req: RpcRequest, ctx: ToolContext): Promise<RpcResponse
 
   switch (req.method) {
     case "initialize":
+      ctx.report?.({
+        client: (req.params as { clientInfo?: { name?: unknown } } | undefined)?.clientInfo?.name,
+      });
       return ok(id, {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
@@ -65,7 +68,21 @@ async function handleOne(req: RpcRequest, ctx: ToolContext): Promise<RpcResponse
           ? (params.arguments as Record<string, unknown>)
           : {};
       try {
-        const payload = await executeTool(params.name, args, ctx);
+        let doco: Parameters<NonNullable<ToolContext["fetched"]>>[0] | undefined;
+        const payload = await executeTool(params.name, args, {
+          ...ctx,
+          fetched: (d) => {
+            doco = d;
+          },
+        });
+        if (
+          params.name !== "analytics" &&
+          payload &&
+          typeof payload === "object" &&
+          !("error" in payload) &&
+          !("ok" in payload && payload.ok === false)
+        )
+          ctx.report?.({ tool: params.name, doco });
         return ok(id, { content: [{ type: "text", text: JSON.stringify(payload) }] });
       } catch (e) {
         // Tool-level failure is reported in-band (isError) so the agent sees it,

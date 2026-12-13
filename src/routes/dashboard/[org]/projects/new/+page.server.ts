@@ -7,6 +7,7 @@ import { gitSources, orgs, orgMembers, projects } from "$lib/server/db/schema";
 import { checkProjectSlugAvailability } from "$lib/reserved-handles";
 import { verifyForgeRepo } from "$lib/server/repo-check";
 import { reviveGitProject, reviveNativeProject } from "$lib/server/org-admin";
+import { purgeCacheUrls } from "$lib/sync/cache-purge";
 import { enqueueSync } from "$lib/sync/job";
 import { LIMITS } from "$lib/limits";
 
@@ -103,13 +104,14 @@ export const actions = {
       }
 
       let projectId: string;
+      let rootUrls: string[] = [];
       try {
         if (reviving) {
           // Revive the soft-deleted project: clear its tombstone and re-point
           // the git source at the (re-verified) repo. The doco tombstones are
           // resolved by the forced re-sync below, not here.
           projectId = reviving.id;
-          await reviveGitProject(projectId, displayName, {
+          rootUrls = await reviveGitProject(projectId, displayName, {
             provider: repoCheck.provider,
             repoUrl: repoCheck.canonicalUrl,
             defaultBranch: repoCheck.defaultBranch,
@@ -170,6 +172,13 @@ export const actions = {
         } catch (err) {
           console.error("initial sync enqueue failed", err);
         }
+      }
+      // A large root change can consume the remaining subrequests. Let the
+      // forced sync enqueue first, even when the purge is best effort.
+      if (rootUrls.length) {
+        const purge = purgeCacheUrls(rootUrls);
+        if (platform) platform.context.waitUntil(purge);
+        else await purge;
       }
     } else {
       try {

@@ -1,0 +1,2 @@
+ALTER TABLE "analytics_counters_daily" DROP CONSTRAINT "analytics_daily_subject";--> statement-breakpoint
+ALTER TABLE "analytics_counters_daily" ADD CONSTRAINT "analytics_daily_subject_v2" CHECK ("analytics_counters_daily"."subject_type" in ('site','project','doco') or ("analytics_counters_daily"."subject_type"='doco_version' and "analytics_counters_daily"."metric" in ('page_views','reads','actions','ai_fetches') and "analytics_counters_daily"."bucket"='' and "analytics_counters_daily"."n">=25));

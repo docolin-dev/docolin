@@ -1180,3 +1180,31 @@ describe("setupPagePrefetcher lifecycle & shared concurrency cap", () => {
     }
   });
 });
+
+it("a transferred doco stats path never reuses the prior owner's evidence", async () => {
+  for (const prefix of ["", "/fr", "/de"])
+    for (const path of ["guide", "sub/guide.html"]) {
+      const url = svelteKitDataUrl(new URL(ORIGIN + prefix + "/stats/o/p/" + path));
+      let owner = "a";
+      const request = mock(() =>
+        Promise.resolve(
+          publicJsonResponse(
+            JSON.stringify({ api: "/api/stats/doco/" + owner, evidence: owner }),
+            "public, max-age=0, s-maxage=900",
+          ),
+        ),
+      );
+      const cache = createDataPrefetchCache({ origin: ORIGIN, baseFetch: request });
+      expect(await (await cache.fetch(url, {})).json()).toEqual({
+        api: "/api/stats/doco/a",
+        evidence: "a",
+      });
+      owner = "b";
+      expect(await (await cache.fetch(url, {})).json()).toEqual({
+        api: "/api/stats/doco/b",
+        evidence: "b",
+      });
+      await cache.warm(url);
+      expect(request).toHaveBeenCalledTimes(2);
+    }
+});

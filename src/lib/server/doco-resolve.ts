@@ -286,6 +286,7 @@ export async function resolveProjectDocoVersion(
         subpath: gitSources.subpath,
         repoUrl: gitSources.repoUrl,
         defaultBranch: gitSources.defaultBranch,
+        projectId: sql<string>`${projects.id}`.as("matched_project_id"),
         docoId: sql<string>`${docosTable.id}`.as("matched_doco_id"),
         pathInSource: docosTable.pathInSource,
         deletedAt: docosTable.deletedAt,
@@ -368,6 +369,7 @@ export async function resolveProjectDocoVersion(
       lastConfirmedAt: versions.verificationLastConfirmedAt,
       publishedAt: versions.publishedAt,
       isLatest: versions.isLatest,
+      projectId: matchedDoco.projectId,
     })
     .from(matchedDoco)
     .innerJoin(versions, versionJoinCondition)

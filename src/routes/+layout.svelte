@@ -32,11 +32,26 @@
   let markdown: typeof import("$lib/markdown/hydrate") | null = null;
   let prefetcher: PagePrefetchController | null = null;
 
-  beforeNavigate(() => {
+  let metrics: ReturnType<typeof import("$lib/client/metrics-client").install> | undefined;
+  let initial = true;
+  function reportPage() {
+    const data = page.data as { doco?: { analyticsToken?: string | null } };
+    metrics?.navigate(
+      page.route.id === "/[org=org]/[project]/[...path]"
+        ? (data.doco?.analyticsToken ?? null)
+        : null,
+      page.url.pathname,
+      initial,
+    );
+  }
+  beforeNavigate(({ to }) => {
+    metrics?.before(to?.url.pathname);
     prefetcher?.cancelPendingQueue();
   });
 
-  afterNavigate(() => {
+  afterNavigate(({ from }) => {
+    if (from) initial = false;
+    reportPage();
     markdown?.enhanceRenderedMarkdown();
     prefetcher?.scheduleForCurrentPage();
   });
@@ -46,6 +61,15 @@
   // mount (skipped locally when anonymous); on tab focus, throttle signed-in
   // refetches while still picking up cross-tab signin / signout immediately.
   onMount(() => {
+    let alive = true;
+    void import("$lib/client/metrics-client")
+      .then((mod) => {
+        if (alive) {
+          metrics = mod.install();
+          reportPage();
+        }
+      })
+      .catch(() => undefined);
     void refreshSession();
     const onVisibility = (): void => {
       if (document.visibilityState === "visible") {
@@ -69,6 +93,8 @@
     }
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
+      alive = false;
+      metrics?.destroy();
       teardownMarkdown?.();
       prefetcher?.teardown();
       prefetcher = null;

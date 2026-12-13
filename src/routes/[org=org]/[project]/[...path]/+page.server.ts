@@ -1,3 +1,5 @@
+import { signAnalyticsToken } from "$lib/server/analytics-token";
+import { env } from "$env/dynamic/private";
 import { error, fail } from "@sveltejs/kit";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { dev } from "$app/environment";
@@ -268,6 +270,7 @@ export const load: PageServerLoad = async ({ params, request, url, setHeaders, i
     },
     pathInSource: doco.pathInSource,
     doco: {
+      analyticsToken: signAnalyticsToken(doco.docoId, doco.versionId, doco.projectId, env),
       id: doco.docoId,
       // The displayed version's id, so the viewer's moderation menu can report
       // or request deletion of this exact version.

@@ -1,3 +1,5 @@
+import { signSearchToken } from "$lib/server/analytics-token";
+import { env } from "$env/dynamic/private";
 import { json } from "@sveltejs/kit";
 import type { RequestHandler } from "./$types";
 import {
@@ -34,6 +36,7 @@ interface AlternateDto {
 }
 
 interface SearchResultDto {
+  searchToken: string | null;
   title: string;
   description: string | null;
   snippet: string | null;
@@ -98,6 +101,7 @@ function buildDto(
   });
 
   return {
+    searchToken: signSearchToken(candidate.docoId, candidate.projectId, env),
     title: candidate.title,
     description: candidate.description,
     snippet: candidate.snippet === null ? null : sanitizeSnippet(candidate.snippet),
