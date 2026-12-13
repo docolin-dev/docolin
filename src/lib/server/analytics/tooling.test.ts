@@ -31,23 +31,28 @@ test("human operator syntax is documented, explicit and target-bound", () => {
   expect(() => parseOperation(["--mode=dev", "--action=push", "--config=other"], "test")).toThrow();
 });
 test("post-migration checks reject an incomplete or mistyped analytics foundation", () => {
-  for (const row of [
+  const complete = {
+    tables: 15,
+    sketches: 4,
+    coverage: 1,
+    wipe: 1,
+    versionDays: true,
+    updateSpace: 4,
+  };
+  requireFoundation(complete);
+  for (const invalid of [
     { tables: 0, sketches: 0, coverage: 0 },
     { tables: 15, sketches: 4, coverage: 0 },
     { tables: 15, sketches: 3, coverage: 1 },
     { tables: 14, sketches: 4, coverage: 1 },
+    { versionDays: false },
+    { wipe: 0 },
+    { updateSpace: 3 },
   ]) {
     expect(() => {
-      requireFoundation({ ...row, wipe: 1, versionDays: true });
-    }).toThrow("db:migrate");
+      requireFoundation({ ...complete, ...invalid });
+    }).toThrow("0037");
   }
-  expect(() => {
-    requireFoundation({ tables: 15, sketches: 4, coverage: 1, wipe: 1, versionDays: false });
-  }).toThrow("0036");
-  expect(() => {
-    requireFoundation({ tables: 15, sketches: 4, coverage: 1, wipe: 0, versionDays: true });
-  }).toThrow("0036");
-  requireFoundation({ tables: 15, sketches: 4, coverage: 1, wipe: 1, versionDays: true });
 });
 test("a fixed-argument migration subprocess never inherits ambient PG or dotenv overrides", () => {
   const base = mkdtempSync(join(tmpdir(), "analytics-cli-"));
@@ -154,7 +159,7 @@ test("fresh development bootstrap alone can migrate before a target marker exist
         return [{empty:entries===0}];
       }
       if(q.includes("AS empty"))return [{empty,journal}];
-      if(q.includes("AS sketches"))return [{tables:15,sketches:4,coverage:1,wipe:1,version_days:true}];
+      if(q.includes("AS sketches"))return [{tables:15,sketches:4,coverage:1,wipe:1,version_days:true,update_space:4}];
       if(q.includes("AS marker")){
         assert.ok(hasMeta,"queried meta before migration");
         return [{db:"fixture",marker,pin:null}];

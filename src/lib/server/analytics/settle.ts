@@ -89,38 +89,47 @@ export async function promote(
   const year = Number(day.slice(0, 4));
   // Freeze public eligibility once. Keep each bulk insert within the
   // per-statement budget and discard the private snapshot at commit.
+  // Resolve attachments before matching latest versions. The planner can
+  // severely underestimate that match and repeat the source checks per doco.
   await tx.execute(sql`CREATE TEMP TABLE analytics_eligible ON COMMIT DROP AS
-    WITH eligible_docs AS (
- SELECT d.id,d.project_id FROM docos d
+    WITH attached AS MATERIALIZED (
+ SELECT d.id,d.latest_published_version_id FROM docos d
  JOIN git_sources gs ON gs.id=d.git_source_id AND gs.project_id=d.project_id
  JOIN projects p ON p.id=d.project_id
+ WHERE d.path_in_source IS NOT NULL AND d.latest_published_version_id IS NOT NULL
+), eligible_docs AS (
+ SELECT d.id FROM attached d
  JOIN versions lv ON lv.id=d.latest_published_version_id AND lv.doco_id=d.id
- WHERE d.path_in_source IS NOT NULL
+), staged_versions AS MATERIALIZED (
+   SELECT DISTINCT subject_id FROM analytics_flush_counters_stage
+   WHERE day=${day} AND seal_id=${seal} AND subject_type='doco_version'
+), active_versions AS MATERIALIZED (
+ SELECT v.id,v.doco_id FROM versions v JOIN staged_versions s ON s.subject_id=v.id::text
 ), subjects(kind,id) AS (
  SELECT 'site','' UNION ALL
  SELECT 'project',p.id::text FROM projects p WHERE EXISTS(SELECT FROM git_sources gs WHERE gs.project_id=p.id)
  UNION ALL SELECT 'doco',id::text FROM eligible_docs
- UNION ALL SELECT 'doco_version',v.id::text FROM versions v JOIN eligible_docs d ON d.id=v.doco_id
- WHERE EXISTS (SELECT FROM analytics_flush_counters_stage WHERE day=${day} and seal_id=${seal} and subject_type='doco_version')
+ UNION ALL SELECT 'doco_version',v.id::text FROM active_versions v JOIN eligible_docs d ON d.id=v.doco_id
+ WHERE EXISTS (SELECT FROM staged_versions)
 ) SELECT * FROM subjects`);
-  // Retain only daily version totals that meet the chart floor. Collapse action buckets first.
-  // Each headline metric has a single owning class per scope. Duplicate
-  // ownership violates the producer contract and must abort publication.
+  // Share the eligible counters across both writes. Only daily version rows
+  // collapse action buckets and apply the 25-event publication threshold.
   await tx.execute(sql`with eligible as (
-    select s.subject_type,s.subject_id,s.metric,s.bucket,s.n from analytics_flush_counters_stage s
-    join pg_temp.analytics_eligible a on a.kind=s.subject_type and a.id=s.subject_id
-    where day=${day} and seal_id=${seal}
-    order by 1,2,3,4
-  ), daily as (
-    insert into analytics_counters_daily(subject_type,subject_id,metric,bucket,n,day)
-    select *,${day}::date from eligible where subject_type<>'doco_version'
-    union all
-    select subject_type,subject_id,metric,'',sum(n)::bigint,${day}::date from eligible
-    where subject_type='doco_version' group by 1,2,3 having sum(n)>=25
-  ) insert into analytics_totals(subject_type,subject_id,metric,bucket,n)
+      select s.subject_type,s.subject_id,s.metric,s.bucket,s.n from analytics_flush_counters_stage s
+      join pg_temp.analytics_eligible a on a.kind=s.subject_type and a.id=s.subject_id
+      where day=${day} and seal_id=${seal} order by 1,2,3,4
+    ), daily as (
+      insert into analytics_counters_daily(subject_type,subject_id,metric,bucket,n,day)
+      select *,${day}::date from eligible where subject_type<>'doco_version'
+      union all
+      select subject_type,subject_id,metric,'',sum(n)::bigint,${day}::date from eligible
+      where subject_type='doco_version' group by 1,2,3 having sum(n)>=25
+    ) insert into analytics_totals(subject_type,subject_id,metric,bucket,n)
     select * from eligible on conflict(subject_type,subject_id,metric,bucket)
-    do update set n=analytics_totals.n+excluded.n
-  `);
+    do update set n=analytics_totals.n+excluded.n`);
+  // Temp tables have no autoanalysis. Supply planner statistics before
+  // matching reader sketches and breakdowns against the frozen subjects.
+  await tx.execute(sql`analyze pg_temp.analytics_eligible`);
   if (key !== null)
     await tx.execute(sql`with continuity as (
     insert into analytics_years(year,key_id,continuity_broken)
@@ -130,7 +139,7 @@ export async function promote(
   ) insert into analytics_uniques_daily(scope,subject_id,day,key_id,sketch)
     select s.scope,s.subject_id,s.day,s.key_id,s.sketch from analytics_flush_hll_stage s
     join pg_temp.analytics_eligible a on a.kind=s.scope and a.id=s.subject_id and a.kind<>'doco_version'
-    where day=${day} and seal_id=${seal} order by 1,2`);
+    where day=${day} and seal_id=${seal} and s.scope in ('site','project','doco') order by 1,2`);
   await tx.execute(sql`with sketches as (
  select scope,subject_id,sketch from analytics_uniques_daily where day=${day} and exists(select from analytics_years where year=${year} and not continuity_broken)
  ), counts as (select subject_type as scope,subject_id,n from analytics_counters_daily where day=${day} and subject_type<>'doco_version' and metric='reads' and bucket='')

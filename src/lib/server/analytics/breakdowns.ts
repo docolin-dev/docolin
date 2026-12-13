@@ -21,11 +21,32 @@ export async function publishBreakdowns(
   mixed: boolean,
 ): Promise<void> {
   if (!rows.length) return;
-  const column = (k: string): ReturnType<typeof sql.param> =>
-    sql.param(rows.map((r) => text(r[k])));
-  // Never stage bucket rows, including in a temporary table. Bind one in-memory page set.
-  const incoming = sql`select * from unnest(${column("subject_type")}::text[],${column("subject_id")}::text[],${column("metric")}::text[],${column("bucket")}::text[],${sql.param(rows.map((r) => int(r.n)))}::bigint[]) v(subject_type,subject_id,metric,bucket,n)`;
+  // Send each repeated label once. Keep raw bucket rows in bind parameters
+  // only, including when there are enough to fill the entire breakdown budget.
+  const types: string[] = [],
+    names: string[] = [],
+    buckets: string[] = [];
+  const lookup = new Map<string, number>();
+  const labels = rows.map((r) => {
+    const type = text(r.subject_type),
+      name = text(r.metric),
+      bucket = text(r.bucket);
+    const key = JSON.stringify([type, name, bucket]);
+    const known = lookup.get(key);
+    if (known !== undefined) return known;
+    const index = types.push(type);
+    names.push(name);
+    buckets.push(bucket);
+    lookup.set(key, index);
+    return index;
+  });
+  const incoming = sql`select (${sql.param(types)}::text[])[label] subject_type,subject_id,
+    (${sql.param(names)}::text[])[label] metric,(${sql.param(buckets)}::text[])[label] bucket,n
+    from unnest(${sql.param(labels)}::int[],${sql.param(rows.map((r) => text(r.subject_id)))}::text[],
+        ${sql.param(rows.map((r) => int(r.n)))}::bigint[]) v(label,subject_id,n)`;
   const allowed = mixed ? [] : metrics.filter((m) => !skipCohort(degraded, m));
+  // Probe the unique stage key for each contributing cohort. Keep the lookup
+  // correlated even when PostgreSQL estimates just one sketch for the seal.
   const advanced = await tx.execute<{
     subject_type: string;
     subject_id: string;
@@ -33,10 +54,11 @@ export async function publishBreakdowns(
   }>(sql`with incoming as (${incoming}),
  eligible as materialized (
  select i.* from incoming i join pg_temp.analytics_eligible a on a.kind=i.subject_type and a.id=i.subject_id
+ where a.kind in ('site','project','doco')
  ), bound as (
  select subject_type,subject_id,metric,sum(n) n from incoming where metric in ('scroll_depth','read_time','referrer_category') group by 1,2,3
  union all select subject_type,subject_id,metric,n from analytics_flush_counters_stage
- where day=${day} and seal_id=${seal} and metric='search_click'
+ where day=${day} and seal_id=${seal} and class='search' and metric='search_click'
 ), updated as (
  insert into analytics_dominance_bounds(subject_type,subject_id,doco_id,project_id,metric,n)
  select b.subject_type,coalesce(d.id,p.id),d.id,p.id,b.metric,b.n::bigint from bound b
@@ -49,13 +71,17 @@ insert into analytics_totals(subject_type,subject_id,metric,bucket,n)
 select * from eligible
 on conflict(subject_type,subject_id,metric,bucket) do update set n=analytics_totals.n+excluded.n
 ), increments as (
- select subject_type,subject_id,metric,sum(n)::bigint n from eligible
- where metric=any(${sql.param(allowed)}::text[]) group by 1,2,3
+ select subject_type,subject_id,metric,sum(n)::bigint n,subject_type||'_'||c.suffix scope from eligible
+ join unnest(${sql.param(allowed)}::text[],${sql.param(allowed.map((m) => cohorts[m]))}::text[]) c(metric,suffix) using(metric)
+ group by 1,2,3,c.suffix
 ), advanced as (
  insert into analytics_breakdown_snapshots as old(subject_type,subject_id,metric,cohort_events,cohort_key_id,cohort_sketch)
  select i.subject_type,i.subject_id,i.metric,i.n,s.key_id,coalesce(s.sketch,hll_empty(11,5,0,1)) from increments i
- join unnest(${sql.param(allowed)}::text[],${sql.param(allowed.map((m) => cohorts[m]))}::text[]) c(metric,suffix) using(metric)
- left join analytics_flush_hll_stage s on s.day=${day} and s.seal_id=${seal} and s.subject_id=i.subject_id and s.scope=i.subject_type||'_'||c.suffix
+ left join lateral (
+   select key_id,sketch from analytics_flush_hll_stage
+   where day=${day} and seal_id=${seal} and scope=i.scope and subject_id=i.subject_id
+   limit 1
+ ) s on true
  on conflict(subject_type,subject_id,metric) do update set
  cohort_events=excluded.cohort_events+case when old.cohort_key_id<>excluded.cohort_key_id then 0 else old.cohort_events end,
  cohort_sketch=case when old.cohort_key_id<>excluded.cohort_key_id then excluded.cohort_sketch else hll_union(old.cohort_sketch,excluded.cohort_sketch) end,
@@ -74,8 +100,10 @@ on conflict(subject_type,subject_id,metric,bucket) do update set n=analytics_tot
   const candidates = await tx.execute<Eligible>(sql`with ready as (
     select * from jsonb_to_recordset(${JSON.stringify(advanced.rows)}::jsonb) as r(subject_type text,subject_id text,metric text)
 ), bounds as (
- select 'project' kind,d.project_id::text id,b.metric,max(b.n) n from analytics_dominance_bounds b join docos d on d.id=b.doco_id group by 2,3
- union all select 'site','',metric,max(n) from analytics_dominance_bounds group by 3
+ select 'project' kind,d.project_id::text id,b.metric,max(b.n) n from analytics_dominance_bounds b join docos d on d.id=b.doco_id
+ where exists(select from ready where subject_type='project') group by 2,3
+ union all select 'site','',metric,max(n) from analytics_dominance_bounds
+ where exists(select from ready where subject_type='site') group by 3
 )
 select r.subject_type,r.subject_id,r.metric,jsonb_object_agg(t.bucket,t.n) raw,coalesce(max(b.n),0)::text bound
 from ready r join analytics_totals t using(subject_type,subject_id,metric)

@@ -260,6 +260,13 @@
       "when": 1797148782857,
       "tag": "0036_confirmed_wipe",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797167843174,
+      "tag": "0037_analytics_update_space",
+      "breakpoints": true
     }
   ]
 }
