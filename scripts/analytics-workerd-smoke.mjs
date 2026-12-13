@@ -7,6 +7,8 @@ const entry = `
 import { DurableObject } from "cloudflare:workers"
 import cron, { AnalyticsAccumulator } from "./workers/cron/index.ts"
 import { Accumulator } from "./src/lib/server/analytics/accumulator/core.ts"
+import { health } from "./src/lib/server/analytics/context.ts"
+import { purgeCacheUrls } from "./src/lib/sync/cache-purge.ts"
 export {AnalyticsAccumulator}
 export class Smoke extends DurableObject {
  async exercise(){
@@ -40,6 +42,12 @@ export class Smoke extends DurableObject {
  }
 }
 export default {scheduled:cron.scheduled,async fetch(req,env){
+ if(new URL(req.url).pathname==="/api/cron/analytics-health"){
+  return health({request:req,platform:{env}})
+ }
+ if(new URL(req.url).pathname==="/purge"){
+  return Response.json(await purgeCacheUrls(["https://local.invalid/stats"]))
+ }
  if(new URL(req.url).pathname==="/exercise"){
  const ns=env.SMOKE
  return Response.json(await ns.get(ns.idFromName("local")).exercise())
@@ -50,14 +58,35 @@ export default {scheduled:cron.scheduled,async fetch(req,env){
 const output = await build({
   stdin: { contents: entry, resolveDir: process.cwd(), loader: "ts" },
   bundle: true,
-  external: ["cloudflare:workers"],
+  alias: { "$env/dynamic/private": "cloudflare:workers" },
+  external: ["cloudflare:workers", "node:*"],
   format: "esm",
   write: false,
 });
 const scheduledCalls = [];
+const target = "local/br-test/db/ep-test.invalid";
+const requests = [];
+let redirect = false;
 const options = {
   outboundService: async (req) => {
     const path = new URL(req.url).pathname;
+    requests.push(path);
+    if (redirect)
+      return new Response("Simulated redirect", {
+        status: 307,
+        headers: { Location: "https://other.invalid/redirected" },
+      });
+    if (path === "/sql") {
+      // Neon HTTP returns array rows with a separate field description.
+      return Response.json({
+        fields: ["db", "marker", "pin", "generation", "start_day"].map((name) => ({
+          name,
+          dataTypeID: 25,
+        })),
+        rows: [["db", target, null, null, null]],
+      });
+    }
+    if (path === "/client/v4/zones/local/purge_cache") return Response.json({ success: true });
     if (path === "/api/e") {
       assert.equal(req.headers.get("Authorization"), "Bearer probe-only");
       const { canary, slotIndex, probePayload } = await req.json();
@@ -78,11 +107,17 @@ const options = {
   modules: true,
   script: output.outputFiles[0].text,
   compatibilityDate: "2026-05-17",
+  compatibilityFlags: ["nodejs_compat"],
   durableObjects: {
     ANALYTICS_ACCUMULATOR: { className: "AnalyticsAccumulator", useSQLite: true },
     SMOKE: { className: "Smoke", useSQLite: true },
   },
   bindings: {
+    CANONICAL_ANALYTICS_ORIGIN: "https://local.invalid",
+    ANALYTICS_DB_TARGET_ID: target,
+    DATABASE_URL: "postgresql://local:fixture@ep-test.invalid/db",
+    CLOUDFLARE_ZONE_ID: "local",
+    CLOUDFLARE_CACHE_PURGE_TOKEN: "local-only",
     DOCOLIN_BASE_URL: "http://localhost:8787",
     ANALYTICS_CANARY_SECRET: "probe-only",
     CRON_SECRET: "local-only",
@@ -99,6 +134,25 @@ try {
   const live = await res.json();
   assert.equal(live.doObjectIdHex.length, 64);
   assert.equal(live.cronEnabled, false);
+  const appHealth = () =>
+    mf.dispatchFetch("https://local.invalid/api/cron/analytics-health", {
+      headers: { Authorization: "Bearer local-only", "X-Expected-Db-Target-Id": target },
+    });
+  const purge = async () => (await mf.dispatchFetch("https://local.invalid/purge")).json();
+  const app = await appHealth();
+  const purged = await purge();
+  assert.deepEqual([app.status, purged], [200, true]);
+  const status = await app.json();
+  assert.equal(status.dbTargetOk, true);
+  assert.equal(status.doObjectIdHex, live.doObjectIdHex);
+  assert.equal(status.versionId, "local");
+  assert.equal(status.ingestEnabled, false);
+  redirect = true;
+  assert.equal((await appHealth()).status, 503);
+  assert.equal(await purge(), false);
+  redirect = false;
+  const pair = ["/sql", "/client/v4/zones/local/purge_cache"];
+  assert.deepEqual(requests, [...pair, ...pair]);
   const exercise = await mf.dispatchFetch("https://local.invalid/exercise");
   assert.equal(exercise.status, 200);
   const { prune, ...result } = await exercise.json();

@@ -121,7 +121,8 @@ export async function assertAnalyticsDbTarget(
 > {
   const target = targetFor(url, targetId);
   const client = neon(target.verifiedDatabaseUrl, {
-    fetchOptions: { signal: AbortSignal.timeout(5000), redirect: "error" },
+    // Workers supports manual redirects. Neon rejects the 3xx without forwarding credentials.
+    fetchOptions: { signal: AbortSignal.timeout(5000), redirect: "manual" },
   });
   const [row] = await client.query(
     "SELECT current_database() AS db, (SELECT value FROM meta WHERE key='db_target_id') AS marker, (SELECT value FROM meta WHERE key='analytics_do_object_id_hex') AS pin, (SELECT value FROM meta WHERE key='analytics_do_generation_id') AS generation, (SELECT value FROM meta WHERE key='analytics_generation_start_day') AS start_day",

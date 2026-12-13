@@ -8,7 +8,7 @@ ESLint checks the stats views and doco charts with @shadcn/lint for raw palette 
 
 ## Local checks
 
-Run `bun test` for the credential-free suite and `bun run check` for repository checks. Run `node scripts/analytics-workerd-smoke.mjs` for a local SQLite Durable Object exercise. This uses disposable Miniflare storage, a controlled clock and a low pruning threshold. It also probes the cron Worker health handler and verifies scheduled dispatch with local outbound stubs. It does not verify a deployed binding.
+Run `bun test` for the credential-free suite and `bun run check` for repository checks. Run `node scripts/analytics-workerd-smoke.mjs` for a local SQLite Durable Object exercise. This uses disposable Miniflare storage, a controlled clock and a low pruning threshold. It also checks both Worker health handlers, scheduled dispatch and URL purges. Local stubs simulate Neon and Cloudflare responses, including redirects that both clients must reject. It does not verify a deployed binding.
 
 ## Development database
 
