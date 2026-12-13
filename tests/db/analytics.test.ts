@@ -32,7 +32,7 @@ import { clearStage, storeMeta, metadata } from "../../src/lib/server/analytics/
 import { observePango } from "../../src/lib/server/analytics/rollup";
 const sql = createVerifiedTestDb();
 
-test("0033 through 0036 and the HLL extension are ready on the verified branch", async () => {
+test("0033 through 0037 and the HLL extension are ready on the verified branch", async () => {
   const [row] = await sql.query(
     "SELECT (select extversion from pg_extension where extname='hll') as version, (select count(*)::int from information_schema.tables where table_schema='public' and (left(table_name,10)='analytics_' or table_name in ('pango_history','pango_observation_days'))) as tables",
   );
@@ -907,7 +907,7 @@ test("a healthy staged day publishes a changed cohort once without daily buckets
         generationId,
         expectedCounterRows: 1,
         expectedHllRows: 2,
-        expectedBreakdownRows: 2,
+        expectedBreakdownRows: 4,
         countersDone: true,
         hllDone: true,
         canarySlotsLo: (1n << 48n) - 1n,
@@ -928,10 +928,16 @@ test("a healthy staged day publishes a changed cohort once without daily buckets
           sketch,
         })),
       );
-      const rows = ["0-25", "75-100"].map((bucket) => ({
+      // Interleave two metrics that share the same contributor sketch.
+      const rows = [
+        ["scroll_depth", "0-25"],
+        ["read_time", "1-3m"],
+        ["scroll_depth", "75-100"],
+        ["read_time", "3-10m"],
+      ].map(([metric, bucket]) => ({
         ...item,
         class: "doco_breakdowns",
-        metric: "scroll_depth",
+        metric,
         bucket,
         n: 50,
       }));
@@ -943,10 +949,24 @@ test("a healthy staged day publishes a changed cohort once without daily buckets
       return async () => {
         expect(await finalize()).toBeDefined();
         const result = await tx.execute(
-          statement`select published_as_of_day::text as day,cohort_events::int events,published_json payload,(select count(*)::int from analytics_counters_daily where day=${day} and metric='scroll_depth') buckets from analytics_breakdown_snapshots where subject_type='site' and metric='scroll_depth'`,
+          statement`select metric,published_as_of_day::text as day,cohort_events::int events,published_json payload,(select count(*)::int from analytics_counters_daily where day=${day} and metric in ('scroll_depth','read_time')) buckets from analytics_breakdown_snapshots where subject_type='site' and metric in ('scroll_depth','read_time') order by metric`,
         );
         expect(result.rows).toEqual([
           {
+            metric: "read_time",
+            day,
+            events: 0,
+            buckets: 0,
+            payload: {
+              buckets: [
+                { key: "1-3m", count: 50 },
+                { key: "3-10m", count: 25 },
+              ],
+              other: null,
+            },
+          },
+          {
+            metric: "scroll_depth",
             day,
             events: 0,
             buckets: 0,
@@ -1182,32 +1202,141 @@ test("the doco evidence panel counts active votes and never returns identities",
   });
 }, 30000);
 
+async function promotionFixture(tx: Tx): Promise<void> {
+  for (const name of [
+    "analytics_counters_daily",
+    "analytics_totals",
+    "analytics_flush_counters_stage",
+    "analytics_uniques_daily",
+    "analytics_uniques_yearly",
+    "analytics_years",
+    "analytics_flush_hll_stage",
+  ])
+    await tx.execute(
+      statement.raw(
+        "create temp table " + name + " (like public." + name + " including all) on commit drop",
+      ),
+    );
+  for (const query of [
+    "create temp table projects(id int) on commit drop",
+    "create temp table git_sources(id int,project_id int) on commit drop",
+    "create temp table docos(id int,project_id int,git_source_id int,latest_published_version_id int,path_in_source text) on commit drop",
+    "create temp table versions(id int,doco_id int) on commit drop",
+    "insert into pg_temp.projects values(1)",
+    "insert into pg_temp.git_sources values(1,1)",
+    "insert into pg_temp.docos values(1,1,1,1,'d')",
+    "insert into pg_temp.versions values(1,1),(2,1),(3,99)",
+  ])
+    await tx.execute(statement.raw(query));
+}
+
+test("promotion freezes only versions counted in this seal, including historical versions", async () => {
+  await withBoundedAnalyticsTx(target, async (tx) => {
+    await promotionFixture(tx);
+    await tx.execute(statement`insert into pg_temp.versions values (4,1),(5,1)`);
+    const day = "2026-10-01";
+    const row = {
+      class: "doco_versions",
+      subject_type: "doco_version",
+      subject_id: "2",
+      metric: "reads",
+      bucket: "",
+      n: 25,
+    };
+    await stagePage(tx, day, "demo", "counters", [
+      row,
+      { ...row, metric: "page_views" },
+      { ...row, subject_id: "3" },
+    ]);
+    await stagePage(tx, day, "other", "counters", [{ ...row, subject_id: "4" }]);
+    await stagePage(tx, "2026-10-02", "demo", "counters", [{ ...row, subject_id: "5" }]);
+    await promote(tx, day, "demo", null);
+    const eligible = await tx.execute(
+      statement`select id from pg_temp.analytics_eligible where kind='doco_version' order by id`,
+    );
+    expect(eligible.rows).toEqual([{ id: "2" }]);
+    const totals = await tx.execute(
+      statement`select subject_id,metric,n::int from pg_temp.analytics_totals order by metric`,
+    );
+    expect(totals.rows).toEqual([
+      { subject_id: "2", metric: "page_views", n: 25 },
+      { subject_id: "2", metric: "reads", n: 25 },
+    ]);
+  });
+}, 30000);
+
+for (const existing of [false, true]) {
+  test(`duplicate version owners abort promotion with existing total=${String(existing)}`, async () => {
+    await withBoundedAnalyticsTx(target, async (tx) => {
+      await promotionFixture(tx);
+      if (existing)
+        await tx.execute(statement`insert into pg_temp.analytics_totals(subject_type,subject_id,metric,bucket,n)
+        values ('doco_version','1','reads','',12)`);
+      const row = {
+        subject_type: "doco_version",
+        subject_id: "1",
+        metric: "reads",
+        bucket: "",
+        n: 25,
+      };
+      await stagePage(tx, "2026-10-01", "demo", "counters", [
+        { ...row, class: "doco_versions" },
+        { ...row, class: "doco_headlines" },
+      ]);
+      await tx.execute(statement`savepoint before_promotion`);
+      const error: unknown = await promote(tx, "2026-10-01", "demo", null).catch(
+        (err: unknown) => err,
+      );
+      expect(error).toMatchObject({ cause: { code: "21000" } });
+      await tx.execute(statement`rollback to savepoint before_promotion`);
+      const result = await tx.execute(statement`select
+        (select count(*)::int from pg_temp.analytics_counters_daily) daily,
+        (select coalesce(sum(n),0)::int from pg_temp.analytics_totals) total`);
+      expect(result.rows).toEqual([{ daily: 0, total: existing ? 12 : 0 }]);
+    });
+  }, 30000);
+}
+
+test("mixed reader keys preserve the prior yearly sketch while adding reads", async () => {
+  await withBoundedAnalyticsTx(target, async (tx) => {
+    await promotionFixture(tx);
+    await tx.execute(
+      statement`insert into pg_temp.analytics_years(year,key_id) values(2026,'first')`,
+    );
+    await tx.execute(statement`insert into pg_temp.analytics_uniques_yearly(scope,subject_id,year,sketch,reads)
+      values ('doco','1',2026,hll_add(hll_empty(11,5,0,1),hll_hash_integer(1)),10)`);
+    await tx.execute(statement`insert into pg_temp.analytics_flush_hll_stage(day,seal_id,scope,subject_id,key_id,sketch)
+      values ('2026-10-01','demo','doco','1','second',hll_add(hll_empty(11,5,0,1),hll_hash_integer(2))),
+       ('2026-10-01','demo','site','','first',hll_add(hll_empty(11,5,0,1),hll_hash_integer(3)))`);
+    await stagePage(tx, "2026-10-01", "demo", "counters", [
+      {
+        class: "doco_headlines",
+        subject_type: "doco",
+        subject_id: "1",
+        metric: "reads",
+        bucket: "",
+        n: 7,
+      },
+    ]);
+    await promote(tx, "2026-10-01", "demo", "mixed");
+    const result = await tx.execute(statement`select continuity_broken,reads::int,
+      sketch::text=hll_add(hll_empty(11,5,0,1),hll_hash_integer(1))::text as preserved
+      from pg_temp.analytics_uniques_yearly join pg_temp.analytics_years using(year)`);
+    expect(result.rows).toEqual([{ continuity_broken: true, reads: 17, preserved: true }]);
+  });
+}, 30000);
+
 test("version activity combines action buckets, respects the daily floor and stays out of annual readers", async () => {
   await withBoundedAnalyticsTx(target, async (tx) => {
     const day = "2026-10-01";
-    for (const name of [
-      "analytics_counters_daily",
-      "analytics_totals",
-      "analytics_flush_counters_stage",
-      "analytics_uniques_daily",
-      "analytics_uniques_yearly",
-    ])
-      await tx.execute(
-        statement.raw(
-          "create temp table " + name + " (like public." + name + " including all) on commit drop",
-        ),
-      );
-    for (const query of [
-      "create temp table projects(id int) on commit drop",
-      "create temp table git_sources(id int,project_id int) on commit drop",
-      "create temp table docos(id int,project_id int,git_source_id int,latest_published_version_id int,path_in_source text) on commit drop",
-      "create temp table versions(id int,doco_id int) on commit drop",
-      "insert into pg_temp.projects values(1)",
-      "insert into pg_temp.git_sources values(1,1)",
-      "insert into pg_temp.docos values(1,1,1,1,'d')",
-      "insert into pg_temp.versions values(1,1),(2,1),(3,99)",
-    ])
-      await tx.execute(statement.raw(query));
+    await promotionFixture(tx);
+    // A day with reads but no reader sketch must preserve the prior estimate.
+    await tx.execute(statement`insert into pg_temp.analytics_uniques_yearly
+      (scope,subject_id,year,sketch_version,sketch,reads)
+      select 'doco','1',y,v,hll_add(hll_empty(11,5,0,1),hll_hash_integer(1)),10
+      from (values (2025,1),(2026,1),(2026,2)) as prior(y,v)`);
+    await tx.execute(statement`insert into pg_temp.analytics_totals(subject_type,subject_id,metric,bucket,n)
+      values ('doco_version','2','reads','',10)`);
     const version = {
       class: "doco_versions",
       subject_type: "doco_version",
@@ -1233,13 +1362,18 @@ test("version activity combines action buckets, respects the daily floor and sta
       { subject_id: "1", metric: "reads", bucket: "", n: 25 },
     ]);
     const yearly = await tx.execute(
-      statement`select scope,reads::int from pg_temp.analytics_uniques_yearly`,
+      statement`select scope,year,sketch_version,reads::int,round(hll_cardinality(sketch))::int as readers
+        from pg_temp.analytics_uniques_yearly order by year,sketch_version`,
     );
-    expect(yearly.rows).toEqual([{ scope: "doco", reads: 49 }]);
+    expect(yearly.rows).toEqual([
+      { scope: "doco", year: 2025, sketch_version: 1, reads: 10, readers: 1 },
+      { scope: "doco", year: 2026, sketch_version: 1, reads: 59, readers: 1 },
+      { scope: "doco", year: 2026, sketch_version: 2, reads: 10, readers: 1 },
+    ]);
     const lifetime = await tx.execute(
       statement`select n::int from pg_temp.analytics_totals where subject_type='doco_version' and subject_id='2'`,
     );
-    expect(lifetime.rows).toEqual([{ n: 24 }]);
+    expect(lifetime.rows).toEqual([{ n: 34 }]);
   });
 }, 30000);
 

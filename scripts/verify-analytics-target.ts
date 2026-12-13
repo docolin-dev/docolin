@@ -311,22 +311,30 @@ const tables = [
   "pango_history",
   "pango_observation_days",
 ];
+export const rollupUpdateTables = [
+  "analytics_totals",
+  "analytics_uniques_yearly",
+  "analytics_dominance_bounds",
+  "analytics_breakdown_snapshots",
+];
 export function requireFoundation(row: {
   tables: unknown;
   sketches: unknown;
   coverage: unknown;
   wipe: unknown;
   versionDays: unknown;
+  updateSpace: unknown;
 }): void {
   if (
     row.tables !== tables.length ||
     row.sketches !== 4 ||
     row.coverage !== 1 ||
     row.wipe !== 1 ||
-    row.versionDays !== true
+    row.versionDays !== true ||
+    row.updateSpace !== rollupUpdateTables.length
   )
     throw Error(
-      "Incomplete analytics schema. Use db:migrate with the hll extension installed and verify migrations 0033 through 0036.",
+      "Incomplete analytics schema. Use db:migrate with the hll extension installed and verify migrations 0033 through 0037.",
     );
 }
 export async function verifyFoundation(verified: string): Promise<void> {
@@ -336,6 +344,8 @@ export async function verifyFoundation(verified: string): Promise<void> {
   const [row] = await client.query(
     `
  SELECT count(distinct t.oid)::int AS tables,
+   count(distinct t.oid) filter (where t.relname=any($2::text[])
+     and 'fillfactor=50'=any(t.reloptions))::int as update_space,
    exists(select from pg_constraint where conrelid='public.analytics_counters_daily'::regclass
     and conname='analytics_daily_subject_v2' and contype='c' and convalidated) as version_days,
    count(*) filter (where t.relname='analytics_flush_progress' and a.attname='retained_coverage'
@@ -351,7 +361,7 @@ export async function verifyFoundation(verified: string): Promise<void> {
  FROM pg_class t JOIN pg_attribute a ON a.attrelid=t.oid
  WHERE t.relnamespace='public'::regnamespace AND t.relkind='r' AND t.relname=ANY($1::text[])
  AND a.attnum>0 AND NOT a.attisdropped`,
-    [tables],
+    [tables, rollupUpdateTables],
   );
   requireFoundation({
     tables: row.tables,
@@ -359,6 +369,7 @@ export async function verifyFoundation(verified: string): Promise<void> {
     coverage: row.coverage,
     wipe: row.wipe,
     versionDays: row.version_days,
+    updateSpace: row.update_space,
   });
 }
 if (import.meta.main)
