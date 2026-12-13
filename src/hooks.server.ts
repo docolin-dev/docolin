@@ -1,3 +1,6 @@
+import { analyticsBeaconHandle } from "$lib/server/analytics/ingest";
+import { dev } from "$app/environment";
+import { env } from "$env/dynamic/private";
 import type { Handle } from "@sveltejs/kit";
 import { sequence } from "@sveltejs/kit/hooks";
 import { adminGuardHandle } from "$lib/server/admin-guard";
@@ -11,6 +14,16 @@ import { paraglideMiddleware } from "$paraglide/server";
 
 const trackingParamsHandle = createTrackingParamsHandle(locales);
 
+function withoutPlausible(html: string): string {
+  const start = "<!-- plausible-start -->";
+  const index = html.indexOf(start);
+  if (index === -1) return html;
+  const from = index + start.length;
+  const end = html.indexOf("<!-- plausible-end -->", from);
+  if (end === -1) return html;
+  return html.slice(0, from) + "<!-- analytics disabled -->" + html.slice(end);
+}
+
 // Paraglide reads the locale from the URL (default URL pattern: /de/* for DE,
 // root for EN) and sets it in async-local storage for SSR so message functions
 // resolve to the right locale per request. The `%paraglide.lang%` placeholder
@@ -19,7 +32,11 @@ const paraglideHandle: Handle = ({ event, resolve }) =>
   paraglideMiddleware(event.request, ({ request: localizedRequest, locale }) => {
     event.request = localizedRequest;
     return resolve(event, {
-      transformPageChunk: ({ html }) => html.replace("%paraglide.lang%", locale),
+      transformPageChunk: ({ html }) =>
+        (dev || env.PLAUSIBLE_RETIRED === "true" ? withoutPlausible(html) : html).replace(
+          "%paraglide.lang%",
+          locale,
+        ),
     });
   });
 
@@ -38,6 +55,7 @@ const dbHandle: Handle = ({ event, resolve }) => {
 };
 
 export const handle = sequence(
+  analyticsBeaconHandle,
   trackingParamsHandle,
   paraglideHandle,
   dbHandle,

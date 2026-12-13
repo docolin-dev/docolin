@@ -13,6 +13,7 @@ export interface Alternate {
 }
 
 export interface SearchResult {
+  searchToken?: string | null;
   title: string;
   description: string | null;
   snippet: string | null;

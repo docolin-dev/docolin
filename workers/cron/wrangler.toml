@@ -12,6 +12,7 @@
 
 name = "docolin-cron"
 main = "index.ts"
+workers_dev = true
 compatibility_date = "2026-05-17"
 
 # Every 15 minutes. Each job drains a bounded batch within the tick's budget
@@ -38,3 +39,14 @@ max_batch_size = 10
 max_batch_timeout = 5
 max_retries = 5
 dead_letter_queue = "docolin-sync-dlq"
+
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+
+[[durable_objects.bindings]]
+name = "ANALYTICS_ACCUMULATOR"
+class_name = "AnalyticsAccumulator"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AnalyticsAccumulator"]

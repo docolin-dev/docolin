@@ -35,7 +35,7 @@ Stack & conventions:
 - **Analytics:** Self-hosted Plausible, script in `src/app.html`. Cookieless, aggregate only. The query string is stripped in `transformRequest` before send, so search terms never leave the browser.
 - **Punctuation:** Never use em dashes (—) or double hyphens (--). Use commas, periods, or restructure the sentence instead.
 - **Linting:** Never trust inline IDE diagnostics/squiggles. Always verify by running `bun run check`, which runs Prettier, ESLint, and svelte-check.
-- **Test runner:** `bun test` (built-in, no extra dependency). Co-locate `*.test.ts` files next to the source they cover.
+- **Test runner:** `bun test` (built-in, no extra dependency). Co-locate `*.test.ts` files next to the source they cover. Keep Neon integration tests in `tests/db/` and run them with `bun run test:db`. The preload verifies the explicit development target before opening a test connection. Use `createVerifiedTestDb()` from the preload. Regular unit tests require no Neon credentials.
 - **Formatting:** Run `bun run format` to auto-format all files before committing.
 - **Commits:** Always use [Conventional Commits](https://www.conventionalcommits.org/) (`feat: ...`, `fix: ...`, `chore: ...`, `docs: ...`), matching the existing git history.
 

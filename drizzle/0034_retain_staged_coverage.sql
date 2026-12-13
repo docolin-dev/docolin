@@ -1,0 +1,1 @@
+ALTER TABLE "analytics_flush_progress" ADD COLUMN "retained_coverage" jsonb;

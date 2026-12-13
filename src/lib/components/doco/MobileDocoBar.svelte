@@ -60,7 +60,7 @@
     /** TOC list body; receives a close callback for its links. */
     onThisPage: Snippet<[() => void]>;
     /** Pango rail body; receives a close callback for its stamp action. */
-    pango: Snippet<[() => void]>;
+    pango: Snippet<[() => void, boolean]>;
   } = $props();
 
   // Tailwind v4 maps rotate-* and scale-* to the standalone CSS `rotate` and
@@ -354,7 +354,7 @@
       {:else if renderedSheet === "toc" && hasToc}
         {@render onThisPage(closeAll)}
       {:else if renderedSheet === "pango" && showPango}
-        {@render pango(closeAll)}
+        {@render pango(closeAll, activeSheet === "pango")}
       {/if}
       <!-- bits-ui marks Sheet.Content aria-modal="true" and traps focus inside
            it, which hides the sibling bottom bar from VoiceOver/TalkBack and

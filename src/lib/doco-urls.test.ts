@@ -106,6 +106,18 @@ describe("parseVersionRef", () => {
 });
 
 describe("publicLatestUrls", () => {
+  it("purges localized stats HTML and data when a stem changes owners", () => {
+    for (const path of ["guide", "sub/guide.html"]) {
+      const urls = publicLatestUrls({ orgSlug: "o", projectSlug: "p", pathFromProjectRoot: path });
+      for (const loc of locales) {
+        const html = SITE_URL + (loc === baseLocale ? "" : "/" + loc) + "/stats/o/p/" + path;
+        expect(urls).toContain(html);
+        expect(urls).toContain(
+          html + (path.endsWith(".html") ? "" : "/") + "__data.json?x-sveltekit-invalidated=01",
+        );
+      }
+    }
+  });
   it("emits HTML, canonical __data.json, OG card, preview, and raw markdown purge targets", () => {
     const urls = publicLatestUrls({
       orgSlug: "docolin",
@@ -113,7 +125,7 @@ describe("publicLatestUrls", () => {
       pathFromProjectRoot: "intro",
     });
 
-    expect(urls.length).toBe(locales.length * 2 + 3);
+    expect(urls.length).toBe(locales.length * 4 + 3);
     for (const loc of locales) {
       const prefix = loc === baseLocale ? "" : `/${loc}`;
       const base = `${SITE_URL}${prefix}/docolin/docolin/intro`;
@@ -134,7 +146,7 @@ describe("publicLatestUrls", () => {
       pathFromProjectRoot: "guide.html",
     });
 
-    expect(urls.length).toBe(locales.length * 2 + 3);
+    expect(urls.length).toBe(locales.length * 4 + 3);
     for (const loc of locales) {
       const prefix = loc === baseLocale ? "" : `/${loc}`;
       const base = `${SITE_URL}${prefix}/docolin/docolin/guide.html`;
@@ -187,7 +199,7 @@ describe("publicLatestUrls", () => {
       pathFromProjectRoot: "index",
     });
 
-    expect(urls.length).toBe(locales.length * 4 + 4);
+    expect(urls.length).toBe(locales.length * 6 + 4);
     for (const loc of locales) {
       const prefix = loc === baseLocale ? "" : `/${loc}`;
       expect(urls).toContain(`${SITE_URL}${prefix}/docolin/docolin`);
@@ -212,7 +224,7 @@ describe("publicLatestUrls", () => {
       projectSlug: "docolin",
       pathFromProjectRoot: "guides/index",
     });
-    expect(nestedUrls.length).toBe(locales.length * 2 + 3);
+    expect(nestedUrls.length).toBe(locales.length * 4 + 3);
     expect(nestedUrls).not.toContain(`${SITE_URL}/docolin/docolin/guides`);
   });
 

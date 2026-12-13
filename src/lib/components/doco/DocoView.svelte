@@ -24,7 +24,9 @@
   import * as Popover from "$lib/components/ui/popover";
   import ReportDialog from "$lib/components/moderation/ReportDialog.svelte";
   import RequestDeletionDialog from "$lib/components/moderation/RequestDeletionDialog.svelte";
+  import DocoStatsRail from "./DocoStatsRail.svelte";
   import PangoScoreRail from "$lib/components/doco/PangoScoreRail.svelte";
+  import MobilePangoContent from "./MobilePangoContent.svelte";
   import MobileDocoBar from "$lib/components/doco/MobileDocoBar.svelte";
   import StampPrompt from "$lib/components/doco/StampPrompt.svelte";
   import { commandPalette } from "$lib/client/command-palette.svelte";
@@ -33,7 +35,7 @@
   import { recordSetup } from "$lib/client/setup-profile";
   import { session } from "$lib/client/session.svelte";
   import { toast } from "svelte-sonner";
-  import { isProjectIndexPath } from "$lib/doco-urls";
+  import { encodeDocoUrlPath, isProjectIndexPath } from "$lib/doco-urls";
   import type { ModerationTargetType } from "$lib/moderation-reasons";
   import type { DocoViewData } from "$lib/doco/viewer-data";
 
@@ -54,6 +56,9 @@
     preview?: boolean;
   } = $props();
   const doco = $derived(data.doco);
+  const statsHref = $derived(
+    `/stats/${data.org.slug}/${data.project.slug}/${encodeDocoUrlPath(doco.pathFromProjectRoot)}`,
+  );
 
   // The sidebar's ScrollArea viewport. The browser sometimes restores a stale
   // scroll position on this nested scroller after a reload, leaving the sidebar
@@ -101,29 +106,29 @@
   // live score after hydration and update it in place. Cache-first: mutable
   // public data hydrates client-side, so a stamp/recompute never needs a page
   // purge. Re-runs on version change so navigation refreshes it.
-  let liveScore = $state<number | null>(null);
-  let liveCount = $state(0);
-  let liveConfirmed = $state<string | null>(null);
+  let live = $derived({
+    score: doco.pangoScore,
+    verifiedCount: doco.verifiedCount,
+    lastConfirmedAt: doco.lastConfirmedAt,
+  });
   $effect(() => {
-    liveScore = doco.pangoScore;
-    liveCount = doco.verifiedCount;
-    liveConfirmed = doco.lastConfirmedAt;
     if (data.playground || preview) return;
     const versionId = doco.versionId;
+    const controller = new AbortController();
     void (async () => {
       const res = await fetch(`/api/versions/${versionId}/pango-score`, {
         credentials: "same-origin",
+        signal: controller.signal,
       });
-      if (!res.ok || doco.versionId !== versionId) return;
-      const fresh = (await res.json()) as {
-        score: number | null;
-        verifiedCount: number;
-        lastConfirmedAt: string | null;
-      };
-      liveScore = fresh.score;
-      liveCount = fresh.verifiedCount;
-      liveConfirmed = fresh.lastConfirmedAt;
-    })();
+      if (!res.ok) return;
+      const fresh = (await res.json()) as typeof live;
+      if (!controller.signal.aborted) live = fresh;
+    })().catch(() => {
+      // Keep the score rendered with the doco when the refresh is unavailable.
+    });
+    return () => {
+      controller.abort();
+    };
   });
 
   // Once this doco has been actively read past the dwell threshold, fold its
@@ -699,9 +704,17 @@
        Height budget: 7.5rem = top-20 sticky offset (5rem) + the container's
        pb-10 (2.5rem). A sticky element is confined to its parent's content
        box; anything taller gets pushed up at the very bottom of the scroll. -->
-  <aside class="sticky top-20 hidden h-[calc(100vh-7.5rem)] w-60 shrink-0 self-start lg:block">
+  <aside
+    class="sticky top-20 hidden h-[calc(100vh-7.5rem)] w-60 shrink-0 flex-col self-start lg:flex"
+  >
+    <!-- Between lg and xl both the bottom bar and the right rail are hidden. -->
+    {#if !data.playground && !preview}
+      <div class="mb-4 shrink-0 pr-3 xl:hidden">
+        {#key doco.id}<DocoStatsRail id={doco.id} href={statsHref} />{/key}
+      </div>
+    {/if}
     {#if sitemap.length > 0}
-      <ScrollArea bind:viewportRef={sidebarViewport} class="h-full">
+      <ScrollArea bind:viewportRef={sidebarViewport} class="min-h-0 flex-1">
         <nav data-prefetch-scope="sidebar" class="pr-3 pb-6">
           <p class="text-muted-foreground mb-3 font-mono text-xs tracking-[0.18em] uppercase">
             {data.project.displayName ?? data.project.slug}
@@ -771,14 +784,24 @@
                 <!-- On mobile the separate Copy and Edit icon buttons are hidden
                      to keep the header to Discussions + this menu, so surface
                      those two actions here instead (sm:hidden = mobile only). -->
-                <DropdownMenu.Item onSelect={() => void copyMarkdown()} class="sm:hidden">
+                <DropdownMenu.Item
+                  data-reader-action="markdown_copy"
+                  onSelect={() => void copyMarkdown()}
+                  class="sm:hidden"
+                >
                   <Copy class="size-4" />
                   {m.doco_copy_markdown()}
                 </DropdownMenu.Item>
                 {#if editHref}
                   <DropdownMenu.Item class="sm:hidden">
                     {#snippet child({ props })}
-                      <a {...props} href={editHref} target="_blank" rel="noopener">
+                      <a
+                        {...props}
+                        data-reader-action="page_edit"
+                        href={editHref}
+                        target="_blank"
+                        rel="noopener"
+                      >
                         <Pencil class="size-4" />
                         {m.doco_edit_on_github()}
                       </a>
@@ -790,7 +813,13 @@
                      to the version when the URL carries an @ref. -->
                 <DropdownMenu.Item>
                   {#snippet child({ props })}
-                    <a {...props} href={rawHref} target="_blank" rel="noopener">
+                    <a
+                      {...props}
+                      data-reader-action="raw_view"
+                      href={rawHref}
+                      target="_blank"
+                      rel="noopener"
+                    >
                       <FileCode class="size-4" />
                       {m.doco_view_raw()}
                     </a>
@@ -799,7 +828,13 @@
                 {#if sourceHref}
                   <DropdownMenu.Item>
                     {#snippet child({ props })}
-                      <a {...props} href={sourceHref} target="_blank" rel="noopener noreferrer">
+                      <a
+                        {...props}
+                        data-reader-action="source_view"
+                        href={sourceHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
                         <ExternalLink class="size-4" />
                         {m.doco_view_source({ forge: sourceForgeName })}
                       </a>
@@ -834,6 +869,7 @@
               </span>
             {:else}
               <a
+                data-reader-action="discussion_open"
                 href={discussionsHref}
                 class="border-primary/40 bg-primary/5 text-foreground hover:border-primary hover:bg-primary/10 inline-flex items-center gap-1.5 border px-3 py-1.5 text-xs font-medium transition-colors max-sm:min-h-11"
               >
@@ -858,6 +894,8 @@
               onauxclick={(event) => {
                 if (event.button === 1) window.open(rawHref, "_blank", "noopener");
               }}
+              data-reader-action="markdown_copy"
+              data-reader-alternate="raw_view"
               onpointerenter={prefetchRawMarkdown}
               onfocus={prefetchRawMarkdown}
               class="border-foreground/15 hover:border-foreground/40 text-muted-foreground hover:text-foreground inline-flex cursor-pointer items-center justify-center border p-1.5 transition-colors max-sm:hidden"
@@ -896,6 +934,8 @@
                   if (event.button === 1) window.open(sourceHref ?? editHref, "_blank", "noopener");
                 }}
                 class="border-foreground/15 hover:border-foreground/40 text-muted-foreground hover:text-foreground inline-flex cursor-pointer items-center justify-center border p-1.5 transition-colors max-sm:hidden"
+                data-reader-action="page_edit"
+                data-reader-alternate={sourceHref ? "source_view" : "page_edit"}
                 aria-label={modifierHeld
                   ? m.doco_view_source({ forge: sourceForgeName })
                   : m.doco_edit_on_github()}
@@ -1076,7 +1116,7 @@
       </div>
 
       {#if !data.playground}
-        <StampPrompt versionId={doco.versionId} score={liveScore} {signedIn} {preview} />
+        <StampPrompt versionId={doco.versionId} score={live.score} {signedIn} {preview} />
       {/if}
 
       <!-- End-of-article engagement zone. The Discussions CTA mirrors the
@@ -1107,6 +1147,7 @@
           </span>
         {:else}
           <a
+            data-reader-action="discussion_open"
             href={discussionsHref}
             class="bg-primary text-primary-foreground hover:bg-primary/90 inline-flex shrink-0 items-center gap-1.5 px-4 py-2 text-sm font-medium transition-colors"
           >
@@ -1120,6 +1161,7 @@
         <footer data-prefetch-scope="pager" class="mt-8 grid gap-4 text-sm md:grid-cols-2">
           {#if doco.prevNav}
             <a
+              data-reader-action="page_prev"
               href={doco.prevNav.kind === "resolved"
                 ? localizeHref(doco.prevNav.href)
                 : doco.prevNav.href}
@@ -1146,6 +1188,7 @@
           {/if}
           {#if doco.nextNav}
             <a
+              data-reader-action="page_next"
               href={doco.nextNav.kind === "resolved"
                 ? localizeHref(doco.nextNav.href)
                 : doco.nextNav.href}
@@ -1180,10 +1223,12 @@
   <aside class="hidden w-60 shrink-0 xl:block">
     <div class="sticky top-20 pb-6">
       {#if !data.playground}
+        {#if !preview}{#key doco.id}<DocoStatsRail id={doco.id} href={statsHref} />{/key}{/if}
         <PangoScoreRail
-          score={liveScore}
-          verifiedCount={liveCount}
-          lastConfirmedAt={liveConfirmed}
+          class="xl:border-foreground/10 xl:mb-6 xl:border-b xl:pb-6"
+          score={live.score}
+          verifiedCount={live.verifiedCount}
+          lastConfirmedAt={live.lastConfirmedAt}
           onStampIt={scrollToStampPrompt}
         />
       {/if}
@@ -1280,7 +1325,7 @@
      desktop. Suppressed in preview, where PreviewBar owns the bottom-left. -->
 {#if !preview}
   <MobileDocoBar
-    pangoScore={liveScore}
+    pangoScore={live.score}
     progress={readingProgress}
     showPango={!data.playground}
     hasSitemap={sitemap.length > 0}
@@ -1361,11 +1406,12 @@
       </nav>
     {/snippet}
 
-    {#snippet pango(close: () => void)}
-      <PangoScoreRail
-        score={liveScore}
-        verifiedCount={liveCount}
-        lastConfirmedAt={liveConfirmed}
+    {#snippet pango(close: () => void, active: boolean)}
+      <MobilePangoContent
+        {active}
+        id={doco.id}
+        {statsHref}
+        {live}
         onStampIt={() => {
           close();
           scrollToStampPrompt();

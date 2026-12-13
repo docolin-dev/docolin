@@ -17,6 +17,8 @@ import { PROJECT_INDEX_PATH, rebuildPathInSource, discussionRef } from "$lib/doc
 // server JSON-stringifies into a text content block (the connector convention).
 
 export interface ToolContext {
+  report?: (event: import("../analytics/events").McpEvent) => void;
+  fetched?: (doco: { docoId: string; versionId: string; projectId: string }) => void;
   /** The request event's fetch, for internal same-origin calls to /api/search. */
   fetch: typeof fetch;
   /** The authenticated user id when a personal MCP token was presented, else
@@ -37,6 +39,20 @@ export interface ToolDefinition {
 const stringArray = { type: "array", items: { type: "string" } };
 
 export const TOOL_DEFINITIONS: ToolDefinition[] = [
+  {
+    name: "analytics",
+    description:
+      "Public docolin readership and coverage. Use scope site, or supply the project or doco UUID as id. Missing days are unknown. Estimates are rounded and published breakdowns are lower bounds.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["site", "project", "doco"] },
+        id: { type: "string", format: "uuid" },
+      },
+      required: ["scope"],
+      additionalProperties: false,
+    },
+  },
   {
     name: "lookup",
     description:
@@ -286,6 +302,25 @@ export async function executeTool(
   ctx: ToolContext,
 ): Promise<unknown> {
   switch (name) {
+    case "analytics": {
+      const { scope, id } = args;
+      const { isCanonicalUuid } = await import("../../doco-urls");
+      if (
+        (scope !== "site" && scope !== "project" && scope !== "doco") ||
+        (scope === "site" ? id !== undefined : typeof id !== "string" || !isCanonicalUuid(id))
+      )
+        return { error: "invalid analytics subject" };
+      const { readSubjectStats } = await import("../analytics/public");
+      try {
+        return (
+          (await readSubjectStats(scope, typeof id === "string" ? id : "")) ?? {
+            error: "subject not found",
+          }
+        );
+      } catch {
+        return { error: "analytics unavailable" };
+      }
+    }
     case "lookup": {
       const query = asString(args.query);
       if (query === undefined) return { error: "query is required" };
@@ -350,6 +385,11 @@ export async function executeTool(
       const content = await getDocoContent(parsed.org, parsed.project, parsed.path);
       if (content === null) return { error: "doco not found" };
       const voteToken = await signVoteToken(content.versionId);
+      ctx.fetched?.({
+        docoId: content.docoId,
+        versionId: content.versionId,
+        projectId: content.projectId,
+      });
       return {
         id,
         type: "doco",

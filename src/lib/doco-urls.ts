@@ -9,7 +9,7 @@ import { slugify } from "$lib/slug";
 
 // Strip leading + trailing slashes from a subpath. Treat null / empty the
 // same: no subpath in effect.
-function normalizeSubpath(subpath: string | null): string {
+export function normalizeSubpath(subpath: string | null): string {
   if (subpath === null || subpath.length === 0) return "";
   let s = subpath;
   if (s.endsWith("/")) s = s.slice(0, -1);
@@ -166,6 +166,7 @@ export const NON_ORG_APP_SEGMENTS: ReadonlySet<string> = new Set([
   "onboarding",
   "preview",
   "search",
+  "stats",
   "verify",
   "privacy",
   "terms",
@@ -201,6 +202,11 @@ export function canonicalAlternateLinks(
   }));
 }
 
+/** Kit appends the data suffix directly to a page ending in .html. */
+export function dataPathname(path: string): string {
+  return path.endsWith(".html") ? path + "__data.json" : path + "/__data.json";
+}
+
 /** Canonical de-localized SvelteKit `__data.json` pathname for a latest doco
  *  (mirrors SvelteKit's `add_data_suffix`: `.html` -> `.html__data.json`,
  *  all others -> `/__data.json`). Shared by `publicLatestUrls` and viewer
@@ -212,7 +218,7 @@ export function canonicalDocoDataPathname(args: {
 }): string {
   const encodedPath = encodeDocoUrlPath(args.pathFromProjectRoot);
   const basePath = `/${args.orgSlug}/${args.projectSlug}/${encodedPath}`;
-  return encodedPath.endsWith(".html") ? `${basePath}__data.json` : `${basePath}/__data.json`;
+  return dataPathname(basePath);
 }
 
 /** All canonical de-localized SvelteKit `__data.json` pathnames that serve a
@@ -226,9 +232,7 @@ export function canonicalDocoDataPathnames(args: {
   const explicit = canonicalDocoDataPathname(args);
   if (!isProjectIndexPath(args.pathFromProjectRoot)) return [explicit];
   const projectBase = `/${args.orgSlug}/${args.projectSlug}`;
-  const rootData = projectBase.endsWith(".html")
-    ? `${projectBase}__data.json`
-    : `${projectBase}/__data.json`;
+  const rootData = dataPathname(projectBase);
   return [rootData, explicit];
 }
 
@@ -297,11 +301,12 @@ export function publicLatestUrls(args: {
   const encodedPath = encodeDocoUrlPath(args.pathFromProjectRoot);
   const basePath = `/${args.orgSlug}/${args.projectSlug}/${encodedPath}`;
   const dataPath = canonicalDocoDataPathname(args);
+  // A source rename or replacement can transfer a stem to another doco.
+  const statsPath = "/stats" + basePath;
+  const statsDataPath = dataPathname(statsPath);
   const isRootIndex = isProjectIndexPath(args.pathFromProjectRoot);
   const projectBasePath = `/${args.orgSlug}/${args.projectSlug}`;
-  const projectDataPath = projectBasePath.endsWith(".html")
-    ? `${projectBasePath}__data.json`
-    : `${projectBasePath}/__data.json`;
+  const projectDataPath = dataPathname(projectBasePath);
   const ogPath = encodePathSegments(
     `${args.orgSlug}/${args.projectSlug}/${args.pathFromProjectRoot}`,
   );
@@ -311,6 +316,8 @@ export function publicLatestUrls(args: {
     urls.push(
       `${SITE_URL}${prefix}${basePath}`,
       `${SITE_URL}${prefix}${dataPath}?x-sveltekit-invalidated=01`,
+      `${SITE_URL}${prefix}${statsPath}`,
+      `${SITE_URL}${prefix}${statsDataPath}?x-sveltekit-invalidated=01`,
     );
     if (isRootIndex) {
       urls.push(

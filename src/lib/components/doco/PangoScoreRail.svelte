@@ -4,17 +4,16 @@
   import { relativeTime } from "$lib/relative-time";
   import PawPrint from "@lucide/svelte/icons/paw-print";
 
-  // Sticky right-rail Pango Score: the persistent trust signal while reading,
-  // plus a shortcut to the stamp prompt. Desktop only (the rail is hidden below
-  // xl); the end-of-article prompt carries the score on smaller screens. The
-  // scroll is handled by the parent (onStampIt) so it can pin the TOC scroll-spy
-  // during the programmatic scroll, the same way "back to top" does.
+  // Shared by the mobile sheet and desktop sidebar. Only the sidebar
+  // needs a divider before the table of contents.
   let {
+    class: className,
     score,
     verifiedCount,
     lastConfirmedAt,
     onStampIt,
   }: {
+    class?: string;
     score: number | null;
     verifiedCount: number;
     lastConfirmedAt: string | null;
@@ -22,7 +21,7 @@
   } = $props();
 </script>
 
-<div class="border-foreground/10 mb-6 border-b pb-6">
+<div class={className}>
   <p
     class="text-muted-foreground mb-2 flex items-center gap-1.5 font-mono text-xs tracking-[0.18em] uppercase"
   >

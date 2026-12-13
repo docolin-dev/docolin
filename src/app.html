@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="%paraglide.lang%">
   <head>
+    <meta name="referrer" content="strict-origin" />
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="text-scale" content="scale" />
@@ -10,6 +11,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-title" content="Docolin" />
     <link rel="manifest" href="/site.webmanifest" />
+    <!-- plausible-start -->
     <!-- Self-hosted Plausible. Cookieless, aggregate only, never tied to a reader. -->
     <script
       async
@@ -36,6 +38,7 @@
         },
       });
     </script>
+    <!-- plausible-end -->
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">

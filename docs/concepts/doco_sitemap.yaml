@@ -20,6 +20,8 @@ sitemap:
         url: ./attribution.md
       - title: Privacy by design
         url: ./privacy.md
+      - title: How we count readership
+        url: ./analytics.md
   - title: Reading
     url: ../reading/overview.md
   - title: Hosting

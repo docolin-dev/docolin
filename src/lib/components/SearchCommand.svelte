@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { createSearchReporter } from "$lib/client/search-reporter";
+  const reporter = createSearchReporter("palette");
   import { onMount } from "svelte";
   import { afterNavigate, goto } from "$app/navigation";
   import { localizeHref, getLocale } from "$paraglide/runtime";
@@ -22,6 +24,7 @@
     title: string;
     href: string;
     kindPath: string;
+    searchToken?: string | null;
     appliesTo: string[];
     pangoScore: number | null;
   }
@@ -41,12 +44,16 @@
       return;
     }
     controller = new AbortController();
+    const active = controller,
+      report = reporter.begin();
     loading = true;
     try {
       const params = new URLSearchParams({ q, mode: "lexical", limit: "8", lang: getLocale() });
       const res = await fetch(`/api/search?${params.toString()}`, { signal: controller.signal });
       if (res.ok) {
         const data = (await res.json()) as { results: PaletteResult[] };
+        if (active.signal.aborted) return;
+        report(data.results);
         results = data.results;
       }
     } catch {
@@ -62,6 +69,11 @@
     const q = query;
     clearTimeout(debounce);
     debounce = setTimeout(() => void runSearch(q), 120);
+    return () => {
+      controller?.abort();
+      reporter.cancel();
+      clearTimeout(debounce);
+    };
   });
 
   // Reset when the palette closes so it reopens clean.
@@ -150,8 +162,10 @@
 
       {#if results.length > 0}
         <Command.Group>
-          {#each results as result (result.href)}
+          {#each results as result, i (result.href)}
             <Command.LinkItem
+              data-rank={i}
+              data-search-token={result.searchToken}
               href={localizeHref(result.href)}
               value={result.href}
               class="flex items-center justify-between gap-3 py-2"

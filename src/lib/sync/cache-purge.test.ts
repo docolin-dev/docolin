@@ -51,7 +51,7 @@ describe("purgeCacheUrls", () => {
     // Duplicate entries should collapse before chunking.
     urls.push(urls[0], urls[1], urls[2]);
 
-    await purgeCacheUrls(urls);
+    expect(await purgeCacheUrls(urls)).toBe(true);
 
     expect(chunks.length).toBe(2);
     expect(chunks[0].length).toBe(30);
@@ -62,7 +62,7 @@ describe("purgeCacheUrls", () => {
 
   it("swallows network failures so a flaky purge never crashes sync", async () => {
     globalThis.fetch = (() => Promise.reject(new Error("network down"))) as unknown as typeof fetch;
-    await purgeCacheUrls(["https://docolin.com/docolin/docolin/a"]);
+    expect(await purgeCacheUrls(["https://docolin.com/docolin/docolin/a"])).toBe(false);
     expect(errorLogs.length).toBe(1);
   });
 
@@ -73,13 +73,13 @@ describe("purgeCacheUrls", () => {
           status: 200,
         }),
       )) as unknown as typeof fetch;
-    await purgeCacheUrls(["https://docolin.com/docolin/docolin/a"]);
+    expect(await purgeCacheUrls(["https://docolin.com/docolin/docolin/a"])).toBe(false);
     expect(errorLogs.length).toBe(1);
 
     errorLogs = [];
     globalThis.fetch = (() =>
       Promise.resolve(new Response("unauthorized", { status: 403 }))) as unknown as typeof fetch;
-    await purgeCacheUrls(["https://docolin.com/docolin/docolin/a"]);
+    expect(await purgeCacheUrls(["https://docolin.com/docolin/docolin/a"])).toBe(false);
     expect(errorLogs.length).toBe(1);
   });
 });
@@ -125,4 +125,32 @@ describe("purgeCacheEverything", () => {
     expect(await purgeCacheEverything()).toBe(false);
     expect(errorLogs.length).toBe(1);
   });
+});
+
+it("captures localized project, child, data and JSON keys before a cascade", async () => {
+  const { statsUrls } = await import("./cache-purge");
+  const rows = [
+    {
+      org: "acme",
+      project: "repo",
+      project_id: "p",
+      doco_id: "d",
+      path: "docs/index.md",
+      subpath: "docs",
+    },
+  ];
+  const guide = statsUrls([{ ...rows[0], path: "docs/guide.html.md" }], false);
+  for (const prefix of ["", "/de", "/fr"]) {
+    const url = "https://docolin.com" + prefix + "/stats/acme/repo/guide.html";
+    expect(guide).toContain(url + "__data.json?x-sveltekit-invalidated=01");
+    expect(guide).not.toContain(url + "/__data.json?x-sveltekit-invalidated=01");
+  }
+  const all = statsUrls(rows, true);
+  expect(all).toContain(
+    "https://docolin.com/de/stats/acme/repo/index/__data.json?x-sveltekit-invalidated=01",
+  );
+  expect(all).toContain("https://docolin.com/fr/stats/acme/repo");
+  expect(all).toContain("https://docolin.com/api/stats/doco/d");
+  expect(all).toContain("https://docolin.com/api/stats/project/p");
+  expect(statsUrls(rows, false)).not.toContain("https://docolin.com/api/stats/project/p");
 });

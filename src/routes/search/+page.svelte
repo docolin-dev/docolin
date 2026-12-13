@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { createSearchReporter } from "$lib/client/search-reporter";
+  const reporter = createSearchReporter("search");
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
@@ -89,6 +91,8 @@
   async function runMain(): Promise<void> {
     controller?.abort();
     controller = new AbortController();
+    const active = controller,
+      report = reporter.begin();
     loading = true;
     failed = false;
     // Re-aggregate facets only when the matched set changed (not on a sort flip).
@@ -99,6 +103,8 @@
       });
       if (!res.ok) throw new Error(`search failed: ${String(res.status)}`);
       const data = (await res.json()) as SearchResponse;
+      if (active.signal.aborted) return;
+      report(data.results, filters.kind);
       results = data.results;
       if (withFacets) {
         facets = data.facets;
@@ -136,6 +142,10 @@
     void fetchKey;
     if (!mounted) return;
     void runMain();
+    return () => {
+      controller?.abort();
+      reporter.cancel();
+    };
   });
 
   // Debounced write of the typed query into the URL (the instant facet toggles
@@ -145,6 +155,7 @@
     const next = queryInput.trim();
     clearTimeout(debounce);
     if (next === filters.q) return;
+    reporter.cancel();
     debounce = setTimeout(() => {
       navigate({ ...filters, q: next }, false);
     }, 300);
@@ -451,8 +462,8 @@
           </p>
         {/if}
         <div class="flex flex-col gap-4">
-          {#each results as result (result.href)}
-            <SearchResultCard {result} setupTags={tuned ? setupTags : []} {locale} />
+          {#each results as result, i (result.href)}
+            <SearchResultCard rank={i} {result} setupTags={tuned ? setupTags : []} {locale} />
           {/each}
         </div>
 

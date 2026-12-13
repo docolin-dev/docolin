@@ -1,6 +1,7 @@
 import { error, json } from "@sveltejs/kit";
 import { requireEnv } from "$lib/server/env";
 import type { RequestHandler } from "./$types";
+import { purgeCacheUrls } from "$lib/sync/cache-purge";
 import { drainSyncJob } from "$lib/sync/job";
 
 // Internal endpoint: drains one bounded chunk of a sync job and reports whether
@@ -19,7 +20,14 @@ export const POST: RequestHandler = async ({ request, platform }) => {
   const gitSourceId = body?.gitSourceId;
   if (typeof gitSourceId !== "string") error(400, "gitSourceId required");
 
-  const { more } = await drainSyncJob(gitSourceId, platform.env.MEDIA_BUCKET);
-  if (more) await queue.send({ gitSourceId });
-  return json({ more });
+  const deferredPurges: string[][] = [];
+  try {
+    const { more } = await drainSyncJob(gitSourceId, platform.env.MEDIA_BUCKET, deferredPurges);
+    if (more) await queue.send({ gitSourceId });
+    return json({ more });
+  } finally {
+    // A committed move still needs invalidation if planning or the send failed.
+    // Only best-effort purges may run after the response.
+    if (deferredPurges.length) platform.context.waitUntil(purgeCacheUrls(deferredPurges.flat()));
+  }
 };

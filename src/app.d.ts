@@ -39,6 +39,8 @@ declare global {
     interface Platform {
       env: {
         MEDIA_BUCKET: R2Bucket;
+        ANALYTICS_ACCUMULATOR?: import("@cloudflare/workers-types").DurableObjectNamespace;
+        CF_VERSION_METADATA?: { id: string };
         // Static-assets binding (adapter-cloudflare, see wrangler.toml). The
         // only way a Worker can read its own static/ files: they're served by
         // the assets layer in FRONT of the Worker, so a plain fetch to their

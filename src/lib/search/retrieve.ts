@@ -97,6 +97,7 @@ const BROWSE_RANK_BASE = 1.0;
 
 /** One ranked guide, viewed through its latest version. */
 export interface SearchCandidate {
+  projectId: string;
   docoId: string;
   versionId: string;
   /** ltree text (dotted); the caller maps it to the display path. */
@@ -211,6 +212,7 @@ export async function searchGuides(input: SearchInput): Promise<SearchCandidate[
       WHERE ${facets} AND ${q} = ''
     )
     SELECT
+      d.project_id AS "projectId",
       v.doco_id AS "docoId",
       v.id AS "versionId",
       v.kind::text AS "kind",
