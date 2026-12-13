@@ -100,7 +100,8 @@ export async function purgeCacheUrls(urls: string[]): Promise<boolean> {
     try {
       const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/purge_cache`, {
         method: "POST",
-        redirect: "error",
+        // Let checkCloudflarePurgeResponse reject redirects without following them.
+        redirect: "manual",
         signal: AbortSignal.timeout(10000),
         headers: {
           authorization: `Bearer ${purgeToken}`,
