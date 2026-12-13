@@ -15,6 +15,10 @@ main = "index.ts"
 workers_dev = true
 compatibility_date = "2026-05-17"
 
+# Preserve the production accumulator name and analytics switches set in
+# the dashboard, including an operator's decision to pause rollups.
+keep_vars = true
+
 # Every 15 minutes. Each job drains a bounded batch within the tick's budget
 # (e.g. embed-versions does up to 50 versions) and defers the rest to the next
 # tick; most ticks are no-ops once content is steady.

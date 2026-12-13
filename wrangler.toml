@@ -9,6 +9,10 @@ name = "docolin"
 main = ".svelte-kit/cloudflare/_worker.js"
 compatibility_date = "2026-05-17"
 
+# Keep production analytics settings and switches in the dashboard so
+# deploys preserve their current values and local dev stays unpaired.
+keep_vars = true
+
 # The Neon serverless driver (and its `ws` dependency) pull in Node built-ins,
 # so the Worker needs Node compatibility to run them at the edge.
 compatibility_flags = ["nodejs_compat"]
@@ -23,11 +27,8 @@ routes = [{ pattern = "docolin.com", custom_domain = true }]
 [placement]
 mode = "smart"
 
-# Non-secret runtime config. These live here (not as dashboard vars) because
-# `wrangler deploy` treats this file as authoritative for plain vars and would
-# otherwise wipe dashboard-set plaintext on each deploy. All public values;
-# real secrets (DATABASE_URL, WORKOS_API_KEY, WORKOS_COOKIE_PASSWORD, tokens)
-# stay as Cloudflare secrets, which persist across deploys.
+# Wrangler owns these public values. Keep credentials and signing keys
+# in Cloudflare secrets.
 [vars]
 WORKOS_CLIENT_ID = "client_01KRJQZ8DPMA346EB8XBB5Q6Y5"
 WORKOS_REDIRECT_URI = "https://docolin.com/callback"
