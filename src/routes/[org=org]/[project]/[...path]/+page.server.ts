@@ -267,6 +267,10 @@ export const load: PageServerLoad = async ({ params, request, url, setHeaders, i
     gitSource: {
       repoUrl: doco.repoUrl,
       defaultBranch: doco.defaultBranch,
+      notSyncedSince:
+        versionRef === null && doco.syncPausedAt !== null
+          ? (doco.lastSyncedAt?.toISOString() ?? null)
+          : null,
     },
     pathInSource: doco.pathInSource,
     doco: {

@@ -1,97 +1,13 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import { sql } from "drizzle-orm";
-import type { ModeBase } from "../../src/lib/sync/run";
-import { getVerifiedTestDatabaseUrl } from "../../scripts/verify-db-test-preload";
+import { context, gate, withJob } from "./sync-fixture";
 
-void mock.module("$env/dynamic/private", () => ({ env: {} }));
-void mock.module("$app/environment", () => ({
-  dev: false,
-  browser: false,
-  building: false,
-  version: "test",
-}));
-const { createRequestDb, runWithDb } = await import("../../src/lib/server/db");
-const { gitSources, syncJobs } = await import("../../src/lib/server/db/schema");
+const { syncJobs } = await import("../../src/lib/server/db/schema");
 const run = await import("../../src/lib/sync/run");
 const { drainSyncJob } = await import("../../src/lib/sync/job");
 const purge = await import("../../src/lib/sync/cache-purge");
 const { POST } = await import("../../src/routes/api/sync/drain/+server");
 const environment = await import("../../src/lib/server/env");
-
-function gate(): { open: () => void; ready: Promise<void> } {
-  let open!: () => void;
-  const ready = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  return { open, ready };
-}
-
-type Tx = ReturnType<typeof createRequestDb>["db"];
-async function withJob(
-  check: (tx: Tx, source: string, project: string) => Promise<void>,
-): Promise<void> {
-  const handle = createRequestDb(getVerifiedTestDatabaseUrl);
-  try {
-    await handle.db.transaction(async (tx) =>
-      runWithDb(tx, async () => {
-        const source = crypto.randomUUID(),
-          project = crypto.randomUUID();
-        await tx.execute(
-          sql`create temp table sync_jobs(like public.sync_jobs including defaults including indexes) on commit drop`,
-        );
-        await tx.execute(
-          sql`create temp table git_sources(id uuid,subpath text,sync_status text,updated_at timestamptz) on commit drop`,
-        );
-        await tx.execute(sql`insert into git_sources(id) values(${source})`);
-        await tx.insert(syncJobs).values({
-          gitSourceId: source,
-          projectId: project,
-          force: true,
-          requestedAt: new Date(),
-        });
-        await check(tx, source, project);
-      }),
-    );
-  } finally {
-    await handle.close();
-  }
-}
-
-function context(
-  source: string,
-  project: string,
-  sha: string,
-  subpath: string | null,
-  fetchConfig: () => Promise<void>,
-): ModeBase {
-  return {
-    gitSourceId: source,
-    projectId: project,
-    subpath,
-    orgSlug: "org",
-    projectSlug: "proj",
-    branch: "main",
-    bucket: {},
-    forge: {
-      fetchTree: () =>
-        Promise.resolve({
-          ok: true,
-          value: {
-            sha,
-            tree: ["docs/docs.json", "docs/guide.md", "docs/other.md"].map((path) => ({
-              type: "blob",
-              path,
-            })),
-          },
-        }),
-      fetchTags: () => Promise.resolve({ ok: true, value: [] }),
-      fetchFile: async () => {
-        await fetchConfig();
-        return { ok: true, content: "{}" };
-      },
-    },
-  } as unknown as ModeBase;
-}
 
 // Interleave two drains at their network waits on one transaction-local job.
 // Expire the first lease in SQL instead of sleeping for 90 seconds.
@@ -133,7 +49,7 @@ for (const outcome of ["save", "failure", "terminal failure"]) {
             }),
           ]);
           await tx.execute(
-            sql`update sync_jobs set lease_until=now()-interval '1 second', requested_at=clock_timestamp()`,
+            sql`update sync_jobs set lease_until=now()-interval '1 second', requested_at=clock_timestamp(), attempts=0`,
           );
           expect(await drainSyncJob(source, b.bucket)).toEqual({ more: true });
           const validation = drainSyncJob(source, b.bucket);
@@ -297,7 +213,7 @@ for (const outcome of ["success", "config failure", "queue failure"]) {
 
 for (const outcome of ["completed", "failed"]) {
   test(
-    "a newer push is requeued despite a status failure after the plan " + outcome,
+    "a newer push is requeued after the plan " + outcome,
     async () => {
       await withJob(async (tx, source, project) => {
         const ctx = context(source, project, "A", "docs", () => Promise.resolve());
@@ -306,25 +222,15 @@ for (const outcome of ["completed", "failed"]) {
           lastSyncedCommit: null,
         });
         const plan = spyOn(run, "buildPlan").mockImplementation(async () => {
-          await tx.execute(sql`update sync_jobs set requested_at=requested_at+interval '1 second'`);
+          await tx.execute(
+            sql`update sync_jobs set requested_at=requested_at+interval '1 second', attempts=0`,
+          );
           if (outcome === "failed") throw Error("old plan failed");
           return {
             kind: "terminal",
-            result: { status: "skipped_no_change", resolvedSha: "A", counts: run.ZERO_COUNTS },
+            outcome: { status: "synced", commit: null },
           };
         });
-        // Fail before the statement reaches Postgres so the test transaction remains usable.
-        const update = tx.update.bind(tx);
-        let failed = false;
-        const status = spyOn(tx, "update").mockImplementation(((
-          table: Parameters<Tx["update"]>[0],
-        ) => {
-          if (table === gitSources && !failed) {
-            failed = true;
-            throw Error("status unavailable");
-          }
-          return update(table);
-        }) as Tx["update"]);
         const env = spyOn(environment, "requireEnv").mockReturnValue("fixture");
         const send = mock(() => Promise.resolve());
         try {
@@ -336,7 +242,6 @@ for (const outcome of ["completed", "failed"]) {
             }),
             platform: { env: { MEDIA_BUCKET: ctx.bucket, SYNC_QUEUE: { send } } },
           } as unknown as Parameters<typeof POST>[0]);
-          expect(failed).toBe(true);
           expect((await tx.select().from(syncJobs))[0]).toMatchObject({
             phase: "pending",
             leaseUntil: null,
@@ -348,7 +253,6 @@ for (const outcome of ["completed", "failed"]) {
           expect(await response.json()).toEqual({ more: true });
         } finally {
           env.mockRestore();
-          status.mockRestore();
           plan.mockRestore();
           load.mockRestore();
         }

@@ -59,6 +59,7 @@
       lastSyncedAt: string | null;
       syncStatus: "idle" | "syncing" | "error";
       syncError: string | null;
+      isPaused: boolean;
     } | null;
     fileErrors: FileErrorRow[];
     docos: DocoRow[];
@@ -338,7 +339,9 @@
             <span class="text-muted-foreground">{m.dashboard_project_source_synced_label()}</span>
             {#if isError}
               <span class="text-destructive font-medium">
-                {m.dashboard_project_sync_status_error()}
+                {gitSource.isPaused
+                  ? m.dashboard_project_sync_status_paused()
+                  : m.dashboard_project_sync_status_error()}
               </span>
             {:else if isSyncing}
               <span class="text-foreground inline-flex items-center gap-2">

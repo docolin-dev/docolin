@@ -72,7 +72,13 @@ export interface DocoViewData {
   playground: boolean;
   org: { slug: string; displayName: string | null };
   project: { slug: string; displayName: string | null };
-  gitSource: { repoUrl: string; defaultBranch: string };
+  gitSource: {
+    repoUrl: string;
+    defaultBranch: string;
+    // Date of the last sync, set only while sync is paused and this is the latest
+    // version: an older version is a snapshot, so it can't fall behind the repo.
+    notSyncedSince?: string | null;
+  };
   pathInSource: string | null;
   doco: DocoViewDoco;
   // Meta description for the page head: the frontmatter `description` when set,

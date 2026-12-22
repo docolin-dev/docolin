@@ -84,6 +84,8 @@ const DOCO_VERSION_FIELDS: PgField[] = [
   { name: "subpath", dataTypeID: PG_TEXT },
   { name: "repo_url", dataTypeID: PG_TEXT },
   { name: "default_branch", dataTypeID: PG_TEXT },
+  { name: "last_synced_at", dataTypeID: PG_TIMESTAMPTZ },
+  { name: "paused_at", dataTypeID: PG_TIMESTAMPTZ },
   { name: "matched_doco_id", dataTypeID: PG_TEXT },
   { name: "path_in_source", dataTypeID: PG_TEXT },
   { name: "deleted_at", dataTypeID: PG_TIMESTAMPTZ },
@@ -125,6 +127,7 @@ function makeDocoVersionRow(overrides?: {
   pathInSource?: string;
   prevLink?: string | null;
   nextLink?: string | null;
+  syncPausedAt?: string;
 }): unknown[] {
   const sha = overrides?.commitSha !== undefined ? overrides.commitSha : "a".repeat(40);
   return [
@@ -136,6 +139,8 @@ function makeDocoVersionRow(overrides?: {
     "docs",
     "https://github.com/docolin-dev/docolin",
     "main",
+    "2026-07-16T00:00:00.000Z",
+    overrides?.syncPausedAt ?? null,
     "00000000-0000-0000-0000-000000000020",
     overrides?.pathInSource ?? "docs/intro.md",
     overrides?.deletedAt ?? null,
@@ -290,6 +295,38 @@ describe("public route cache-header error safety", () => {
         "https://docolin.com/docolin/docolin/%69ntro/__data.json?x-sveltekit-invalidated=01",
       ),
     ).toBe("private, no-store");
+  });
+
+  it("shows the not-synced note only on the latest version of a paused project", async () => {
+    async function loadNotSyncedSince(path: string, syncPausedAt?: string): Promise<unknown> {
+      let callCount = 0;
+      neonConfig.fetchFunction = () => {
+        callCount += 1;
+        return Promise.resolve(
+          callCount === 1
+            ? neonJson([makeDocoVersionRow({ syncPausedAt })], DOCO_VERSION_FIELDS)
+            : neonJson([], []),
+        );
+      };
+      const url = `https://docolin.com/docolin/docolin/${path}`;
+      const handle = createRequestDb(() => "postgresql://user:pass@example.neon.tech/db");
+      const data = await runWithDb(handle.db, async () =>
+        loadDoco({
+          params: { org: "docolin", project: "docolin", path },
+          url: new URL(url),
+          request: new Request(url),
+          isDataRequest: false,
+          setHeaders: () => undefined,
+        } as never),
+      );
+      await handle.close();
+      return (data as { gitSource: { notSyncedSince?: unknown } }).gitSource.notSyncedSince;
+    }
+
+    const pausedAt = "2026-08-15T00:00:00.000Z";
+    expect(await loadNotSyncedSince("intro", pausedAt)).toBe("2026-07-16T00:00:00.000Z");
+    expect(await loadNotSyncedSince("intro@1", pausedAt)).toBeNull();
+    expect(await loadNotSyncedSince("intro")).toBeNull();
   });
 
   it("does not set a public cache-control header when /browse DB queries fail", async () => {

@@ -267,6 +267,13 @@
       "when": 1797167843174,
       "tag": "0037_analytics_update_space",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1797938009250,
+      "tag": "0038_clean_jackal",
+      "breakpoints": true
     }
   ]
 }

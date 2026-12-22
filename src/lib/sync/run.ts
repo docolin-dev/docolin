@@ -32,11 +32,12 @@ import {
 import { pathFromSourcePath, publicLatestUrls } from "$lib/doco-urls";
 import { resolveSitemapLinks } from "$lib/doco/resolve-link";
 import { captureRootStatsUrls, purgeCacheUrls } from "./cache-purge";
+import type { SyncOutcome } from "./outcome";
 
-// Top-level sync orchestrator. Invoked by the cron handler, the webhook
-// receiver, and the project-create flow's waitUntil. Loads the project's git
-// source, decides initial vs incremental sync, processes files, and updates
-// sync state.
+// The steps of a sync, driven chunk by chunk by the job drain (see job.ts). Loads
+// the project's git source, decides initial vs incremental sync, and processes
+// files. It never writes the source's sync state: a step returns the outcome, and
+// the drain saves it if it still owns the job.
 //
 // One GitHub API call per run (tree for initial, compare for incremental).
 // Content fetching is offloaded to jsDelivr inside processFile.
@@ -48,20 +49,6 @@ export interface SyncRunCounts {
   renamed: number;
   errored: number;
 }
-
-export type SyncRunResult =
-  | {
-      status: "success" | "skipped_no_change";
-      resolvedSha: string;
-      counts: SyncRunCounts;
-    }
-  | {
-      status: "error" | "rate_limited";
-      message: string;
-      retryAfterSeconds?: number;
-      counts: SyncRunCounts;
-    }
-  | { status: "not_found"; message: string; counts: SyncRunCounts };
 
 export const ZERO_COUNTS: SyncRunCounts = {
   created: 0,
@@ -75,9 +62,8 @@ export const ZERO_COUNTS: SyncRunCounts = {
 
 // A serializable description of one sync run: which commit to sync to and the
 // file work to do. Persisted in sync_jobs so a drain resumes it across bounded
-// invocations; also used in-memory by the single-shot syncProject path. Renames
-// are executed at plan time (they must precede adds), so the plan only carries
-// their old paths for the finalize cache purge.
+// invocations. Renames are executed at plan time (they must precede adds), so the
+// plan only carries their old paths for the finalize cache purge.
 export interface SyncPlan {
   isInitial: boolean;
   targetSha: string;
@@ -97,7 +83,7 @@ export interface SyncPlan {
 
 export type PlanResult =
   | { kind: "plan"; plan: SyncPlan }
-  | { kind: "terminal"; result: SyncRunResult };
+  | { kind: "terminal"; outcome: SyncOutcome };
 
 export interface LoadedSource {
   ctx: ModeBase;
@@ -105,13 +91,14 @@ export interface LoadedSource {
 }
 
 // Loads a project's git source and builds the sync context, or returns a terminal
-// result (project missing / soft-deleted / unsupported provider / unparseable
-// URL). The deletedAt guards stop a queued job from re-syncing and un-deleting
-// the docos of a project or org that was soft-deleted while the job waited.
+// outcome (unsupported provider / unparseable URL), which is null when the project
+// is missing or soft-deleted. The deletedAt guards stop a queued job from
+// re-syncing and un-deleting the docos of a project or org that was soft-deleted
+// while the job waited.
 export async function loadSyncContext(
   projectId: string,
   bucket: R2Bucket,
-): Promise<LoadedSource | { terminal: SyncRunResult }> {
+): Promise<LoadedSource | { terminal: SyncOutcome | null }> {
   const rows = await db
     .select({
       projectId: projects.id,
@@ -130,33 +117,20 @@ export async function loadSyncContext(
     .where(and(eq(projects.id, projectId), isNull(projects.deletedAt), isNull(orgs.deletedAt)))
     .limit(1);
 
-  if (rows.length === 0) {
-    return {
-      terminal: {
-        status: "not_found",
-        message: `Project ${projectId} not found, deleted, or has no git source`,
-        counts: ZERO_COUNTS,
-      },
-    };
-  }
+  if (rows.length === 0) return { terminal: null };
   const r = rows[0];
   if (!isForgeProvider(r.provider)) {
     return {
-      terminal: await markError(
-        r.gitSourceId,
-        `Provider ${r.provider} is not supported yet`,
-        ZERO_COUNTS,
-      ),
+      terminal: { status: "failed", message: `Provider ${r.provider} is not supported yet` },
     };
   }
   const parsed = parseForgeRepoUrl(r.provider, r.repoUrl);
   if (parsed === null) {
     return {
-      terminal: await markError(
-        r.gitSourceId,
-        `Could not parse repo URL for provider ${r.provider}: ${r.repoUrl}`,
-        ZERO_COUNTS,
-      ),
+      terminal: {
+        status: "failed",
+        message: `Could not parse repo URL for provider ${r.provider}: ${r.repoUrl}`,
+      },
     };
   }
   const forge = forgeFor(r.provider, parsed.owner, parsed.repo);
@@ -174,9 +148,9 @@ export async function loadSyncContext(
   return { ctx, lastSyncedCommit: r.lastSyncedCommit };
 }
 
-// Decides initial vs incremental and builds the plan, or returns a terminal
-// result that already wrote sync state (no-op idle, error, rate-limited). The
-// caller has set sync_status='syncing' first. Renames are executed here.
+// Decides initial vs incremental and builds the plan, or returns the outcome when
+// the sync is already over (nothing changed, or the forge failed). Renames are
+// executed here.
 export async function buildPlan(
   ctx: ModeBase,
   lastSyncedCommit: string | null,
@@ -194,60 +168,6 @@ export function mergeCounts(into: SyncRunCounts, from: SyncRunCounts): void {
   into.deleted += from.deleted;
   into.renamed += from.renamed;
   into.errored += from.errored;
-}
-
-// Single-shot sync: plan, process every file in one invocation, finalize. Kept
-// for tests and any non-queued caller; production triggers enqueue a sync_job and
-// drain it in bounded chunks (see job.ts), which is what survives a large diff
-// without eviction.
-export async function syncProject(
-  projectId: string,
-  bucket: R2Bucket,
-  force = false,
-): Promise<SyncRunResult> {
-  const loaded = await loadSyncContext(projectId, bucket);
-  if ("terminal" in loaded) return loaded.terminal;
-  const { ctx, lastSyncedCommit } = loaded;
-
-  // From here on every exit path reaches a terminal state (idle, error, or
-  // rate_limited); the catch-all guarantees it even on an unexpected throw.
-  await db
-    .update(gitSources)
-    .set({ syncStatus: "syncing", updatedAt: new Date() })
-    .where(eq(gitSources.id, ctx.gitSourceId));
-
-  try {
-    const planned = await buildPlan(ctx, lastSyncedCommit, force);
-    if (planned.kind === "terminal") return planned.result;
-    const plan = planned.plan;
-    // Atomic gate: validate every changed file first; if any is broken, write
-    // nothing and leave lastSyncedCommit so the next push re-validates the set.
-    await validatePlanBatch(ctx, plan, plan.processedSeed);
-    const errorCount = await planErrorCount(ctx.projectId, plan.processedSeed);
-    if (errorCount > 0) {
-      return await markError(ctx.gitSourceId, atomicGateMessage(errorCount), ZERO_COUNTS);
-    }
-    const counts: SyncRunCounts = { ...ZERO_COUNTS, renamed: plan.renamedCount };
-    const changedPaths: string[] = [];
-    const batch = await processPlanBatch(ctx, plan, plan.pending);
-    mergeCounts(counts, batch.counts);
-    changedPaths.push(...batch.changedPaths);
-    return await finalizePlan(ctx, plan, counts, changedPaths);
-  } catch (err) {
-    // Keep syncError generic (it reaches the project owner via the dashboard API);
-    // the full detail goes to the Workers log only.
-    const detail = err instanceof Error ? err.message : String(err);
-    console.error("sync failed unexpectedly", {
-      projectId: ctx.projectId,
-      gitSourceId: ctx.gitSourceId,
-      detail,
-    });
-    return await markError(
-      ctx.gitSourceId,
-      "The sync failed unexpectedly. Try resyncing, and report it if it keeps happening.",
-      ZERO_COUNTS,
-    );
-  }
 }
 
 // ---------- modes ----------
@@ -268,12 +188,7 @@ export interface ModeBase {
 
 async function planInitialSync(ctx: ModeBase): Promise<PlanResult> {
   const tree = await ctx.forge.fetchTree(ctx.branch);
-  if (!tree.ok) {
-    return {
-      kind: "terminal",
-      result: await handleGitHubFailure(ctx.gitSourceId, tree, ZERO_COUNTS),
-    };
-  }
+  if (!tree.ok) return { kind: "terminal", outcome: forgeFailure(tree) };
 
   const resolvedSha = tree.value.sha;
   const blobPaths = tree.value.tree
@@ -426,12 +341,7 @@ async function validateSitemapFiles(
 
 async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanResult> {
   const compare = await ctx.forge.fetchCompare(base, ctx.branch);
-  if (!compare.ok) {
-    return {
-      kind: "terminal",
-      result: await handleGitHubFailure(ctx.gitSourceId, compare, ZERO_COUNTS),
-    };
-  }
+  if (!compare.ok) return { kind: "terminal", outcome: forgeFailure(compare) };
 
   if (compare.value.truncated) {
     // Compare endpoint capped (250 commits / 300 files). For v1 fall back
@@ -439,11 +349,10 @@ async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanRes
     // later. Per sync-engine spec this is rare in practice.
     return {
       kind: "terminal",
-      result: await markError(
-        ctx.gitSourceId,
-        "The forge's compare response was truncated. Run a full re-sync.",
-        ZERO_COUNTS,
-      ),
+      outcome: {
+        status: "failed",
+        message: "The forge's compare response was truncated. Run a full re-sync.",
+      },
     };
   }
 
@@ -554,23 +463,10 @@ async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanRes
   }
 
   // Now that errored files are folded in, check if there's actually anything to
-  // do. Short-circuit with a lastSyncedAt touch when nothing changed (no docos,
-  // no sitemap source) so the project stops bubbling to the top of the queue.
+  // do. When nothing changed (no docos, no sitemap source), the sync is over.
   const hasSitemapWork = mintlify !== null ? configChanged : changedSitemaps.size > 0;
   if (toProcess.length === 0 && toRename.length === 0 && toDelete.length === 0 && !hasSitemapWork) {
-    await db
-      .update(gitSources)
-      .set({
-        syncStatus: "idle",
-        lastSyncedAt: new Date(),
-        syncError: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(gitSources.id, ctx2.gitSourceId));
-    return {
-      kind: "terminal",
-      result: { status: "skipped_no_change", resolvedSha, counts: ZERO_COUNTS },
-    };
+    return { kind: "terminal", outcome: { status: "synced", commit: null } };
   }
 
   // Large rename purges can exhaust the Worker's remaining subrequests.
@@ -735,15 +631,15 @@ export function atomicGateMessage(count: number): string {
 
 // Runs the once-per-sync tail after every file is processed: deletions, the
 // initial-sync reconciliation sweep, sitemap re-resolution for changed sidebars,
-// then markIdle + cache purge. Every step is idempotent, so a retried finalize
-// (after a crash) is safe. `counts` and `changedPaths` carry the accumulation
-// from the processing chunks.
+// then the cache purge. Every step is idempotent, so a retried finalize (after a
+// crash) is safe. `counts` and `changedPaths` carry the accumulation from the
+// processing chunks.
 export async function finalizePlan(
   ctx: ModeBase,
   plan: SyncPlan,
   counts: SyncRunCounts,
   changedPaths: string[],
-): Promise<SyncRunResult> {
+): Promise<void> {
   const ctx2 = planContext(ctx, plan);
 
   // Incremental deletions (removed files). Initial syncs carry none here; the
@@ -811,9 +707,7 @@ export async function finalizePlan(
     );
   }
 
-  const result = await markIdle(ctx2.gitSourceId, plan.targetSha, counts);
   await purgeChangedDocos(ctx2, [...changedPaths, ...plan.renameOlds, ...sitemapTouched]);
-  return result;
 }
 
 // Looks up a tag name pointing at the resolved commit, if one exists. Returns
@@ -1055,70 +949,14 @@ async function clearFileError(projectId: string, filePath: string): Promise<void
     .where(and(eq(syncFileErrors.projectId, projectId), eq(syncFileErrors.filePath, filePath)));
 }
 
-// ---------- state transitions ----------
-
-async function markIdle(
-  gitSourceId: string,
-  resolvedSha: string,
-  counts: SyncRunCounts,
-): Promise<SyncRunResult> {
-  await db
-    .update(gitSources)
-    .set({
-      syncStatus: "idle",
-      lastSyncedCommit: resolvedSha,
-      lastSyncedAt: new Date(),
-      syncError: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(gitSources.id, gitSourceId));
-  return { status: "success", resolvedSha, counts };
-}
-
-export async function markError(
-  gitSourceId: string,
-  message: string,
-  counts: SyncRunCounts,
-): Promise<SyncRunResult> {
-  await db
-    .update(gitSources)
-    .set({
-      syncStatus: "error",
-      syncError: message,
-      updatedAt: new Date(),
-    })
-    .where(eq(gitSources.id, gitSourceId));
-  return { status: "error", message, counts };
-}
-
-// On GitHub rate limit, set lastSyncedAt to the epoch so this project sorts
-// first in the next hourly cron tick (the orchestrator picks oldest first).
-// sync_status stays idle since this isn't really an error, just deferred.
-async function markRateLimited(
-  gitSourceId: string,
-  message: string,
-  retryAfterSeconds: number | undefined,
-  counts: SyncRunCounts,
-): Promise<SyncRunResult> {
-  await db
-    .update(gitSources)
-    .set({
-      syncStatus: "idle",
-      lastSyncedAt: new Date(0),
-      syncError: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(gitSources.id, gitSourceId));
-  return { status: "rate_limited", message, retryAfterSeconds, counts };
-}
-
-async function handleGitHubFailure<T>(
-  gitSourceId: string,
-  failure: Extract<GitHubResult<T>, { ok: false }>,
-  counts: SyncRunCounts,
-): Promise<SyncRunResult> {
-  if (failure.reason === "rate_limited") {
-    return await markRateLimited(gitSourceId, failure.message, failure.retryAfterSeconds, counts);
+function forgeFailure(failure: Extract<GitHubResult<unknown>, { ok: false }>): SyncOutcome {
+  const { reason, message, retryAfterSeconds } = failure;
+  if (reason === "not_found") {
+    return {
+      status: "failed",
+      message:
+        "The repo, its branch, or the last synced commit wasn't found. The repo may be private or deleted.",
+    };
   }
-  return await markError(gitSourceId, failure.message, counts);
+  return { status: "failed", message, retryAfterSeconds };
 }

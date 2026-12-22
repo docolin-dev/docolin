@@ -59,6 +59,7 @@ export const GET: RequestHandler = async ({ locals, params, setHeaders }) => {
     lastSyncedAt: string | null;
     syncStatus: "idle" | "syncing" | "error";
     syncError: string | null;
+    isPaused: boolean;
   } | null = null;
   if (project.sourceMode === "git") {
     const sourceRows = await db
@@ -69,6 +70,7 @@ export const GET: RequestHandler = async ({ locals, params, setHeaders }) => {
         lastSyncedAt: gitSources.lastSyncedAt,
         syncStatus: gitSources.syncStatus,
         syncError: gitSources.syncError,
+        pausedAt: gitSources.pausedAt,
       })
       .from(gitSources)
       .where(eq(gitSources.projectId, project.id))
@@ -82,6 +84,7 @@ export const GET: RequestHandler = async ({ locals, params, setHeaders }) => {
         lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
         syncStatus: row.syncStatus,
         syncError: row.syncError,
+        isPaused: row.pausedAt !== null,
       };
     }
   }
