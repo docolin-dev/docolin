@@ -3,6 +3,7 @@ import type { Queue, R2Bucket } from "@cloudflare/workers-types";
 import { dev } from "$app/environment";
 import { db } from "$lib/server/db";
 import { gitSources, syncJobs, type SyncJobPlan } from "$lib/server/db/schema";
+import { purgeCacheEverything } from "./cache-purge";
 import { recordSyncOutcome, type SyncOutcome } from "./outcome";
 import type { SyncQueueMessage } from "./queue";
 import {
@@ -374,14 +375,14 @@ function countsToRecord(c: SyncRunCounts): Record<string, number> {
 // conditional delete is atomic, so a concurrent enqueue between the check and the
 // delete can't be lost.
 async function concludeOrReplan(job: SyncJobRow, outcome: SyncOutcome | null): Promise<boolean> {
-  return await db.transaction(async (tx) => {
+  const { more, pauseChanged } = await db.transaction(async (tx) => {
     const deleted = await tx
       .delete(syncJobs)
       .where(and(ownsClaim(job), lte(syncJobs.requestedAt, coveredRequest(job))))
       .returning({ gitSourceId: syncJobs.gitSourceId });
     if (deleted.length > 0) {
-      if (outcome !== null) await recordSyncOutcome(tx, job.gitSourceId, outcome);
-      return false;
+      if (outcome === null) return { more: false, pauseChanged: false };
+      return { more: false, pauseChanged: await recordSyncOutcome(tx, job.gitSourceId, outcome) };
     }
 
     const replanned = await tx
@@ -389,18 +390,22 @@ async function concludeOrReplan(job: SyncJobRow, outcome: SyncOutcome | null): P
       .set(resetToPendingSet())
       .where(ownsClaim(job))
       .returning({ gitSourceId: syncJobs.gitSourceId });
-    if (replanned.length === 0) return false;
+    if (replanned.length === 0) return { more: false, pauseChanged: false };
     // A failure no longer matters, but a success is live, and the next plan has to
     // start from its commit.
-    if (outcome?.status === "synced") {
-      await recordSyncOutcome(tx, job.gitSourceId, outcome);
-      await tx
-        .update(gitSources)
-        .set({ syncStatus: "syncing" })
-        .where(eq(gitSources.id, job.gitSourceId));
-    }
-    return true;
+    if (outcome?.status !== "synced") return { more: true, pauseChanged: false };
+    const pauseEnded = await recordSyncOutcome(tx, job.gitSourceId, outcome);
+    await tx
+      .update(gitSources)
+      .set({ syncStatus: "syncing" })
+      .where(eq(gitSources.id, job.gitSourceId));
+    return { more: true, pauseChanged: pauseEnded };
   });
+  // Every page of the project gains or loses its note. That is rare enough to clear the
+  // whole cache instead of listing them. Only after the commit, or a page could be cached
+  // again with the old state.
+  if (pauseChanged) await purgeCacheEverything();
+  return more;
 }
 
 // The newest request this job's work includes: the one its plan was built for, or

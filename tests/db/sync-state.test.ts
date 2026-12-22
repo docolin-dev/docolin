@@ -9,6 +9,7 @@ const { drainSyncJob, enqueueSync } = await import("../../src/lib/sync/job");
 const { POST: runCron } = await import("../../src/routes/api/cron/sync/+server");
 const rendererPurge = await import("../../src/lib/server/renderer-purge");
 const environment = await import("../../src/lib/server/env");
+const cachePurge = await import("../../src/lib/sync/cache-purge");
 
 const bucket = {} as Parameters<typeof drainSyncJob>[1];
 const TIMEOUT_MS = 30_000;
@@ -258,9 +259,12 @@ test(
         lastSyncedCommit: "base",
       });
       const finalize = spyOn(run, "finalizePlan").mockResolvedValue(undefined);
+      const purge = spyOn(cachePurge, "purgeCacheEverything").mockResolvedValue(true);
       try {
         expect(await drainSyncJob(source, bucket)).toEqual({ more: true });
         expect(await tx.select().from(syncJobs)).toMatchObject([replanned]);
+        // The pause is over, so the note has to leave every cached page.
+        expect(purge).toHaveBeenCalledTimes(1);
         const [state] = await tx
           .select({
             status: gitSources.syncStatus,
@@ -275,9 +279,15 @@ test(
           failingSince: null,
           pausedAt: null,
         });
+
+        // A sync that works without a pause before it leaves the cache alone.
+        load.mockResolvedValue({ terminal: { status: "synced", commit: null } });
+        expect(await drainSyncJob(source, bucket)).toEqual({ more: false });
+        expect(purge).toHaveBeenCalledTimes(1);
       } finally {
         load.mockRestore();
         finalize.mockRestore();
+        purge.mockRestore();
       }
     });
   },
@@ -385,6 +395,7 @@ test(
         } as unknown as ModeBase,
         lastSyncedCommit: null,
       });
+      const purge = spyOn(cachePurge, "purgeCacheEverything").mockResolvedValue(true);
       const failAfter = async (days: number): Promise<string[]> => {
         const failingSince = new Date(Date.now() - days * 86_400_000);
         await tx.update(gitSources).set({ failingSince });
@@ -394,9 +405,15 @@ test(
           .values({ gitSourceId: source, projectId: project, requestedAt: new Date() });
         expect(await drainSyncJob(source, bucket)).toEqual({ more: false });
         const messages = await tx
-          .select({ userId: inboxMessages.userId, subject: inboxMessages.subject })
+          .select({
+            userId: inboxMessages.userId,
+            subject: inboxMessages.subject,
+            body: inboxMessages.bodyMarkdown,
+          })
           .from(inboxMessages);
         expect(messages.every((message) => message.userId === owner)).toBe(true);
+        // Any org member can name a project, and the body is rendered as Markdown.
+        expect(messages.filter((message) => message.body.includes("Proj"))).toEqual([]);
         return messages.map((message) => message.subject).sort();
       };
       try {
@@ -408,8 +425,11 @@ test(
         expect(await failAfter(0.5)).toEqual([]);
         expect(await failAfter(2)).toEqual(["Proj isn't syncing"]);
         expect(await failAfter(3)).toEqual(["Proj isn't syncing"]);
+        expect(purge).not.toHaveBeenCalled();
         expect(await failAfter(31)).toEqual(["Proj isn't syncing", "Sync paused for Proj"]);
         expect(await failAfter(32)).toEqual(["Proj isn't syncing", "Sync paused for Proj"]);
+        // Only the pause itself puts the note on the project's pages.
+        expect(purge).toHaveBeenCalledTimes(1);
         const [state] = await tx
           .select({ pausedAt: gitSources.pausedAt, nextSyncAt: gitSources.nextSyncAt })
           .from(gitSources);
@@ -417,6 +437,7 @@ test(
         expect(state.nextSyncAt).toBeNull();
       } finally {
         load.mockRestore();
+        purge.mockRestore();
       }
     });
   },

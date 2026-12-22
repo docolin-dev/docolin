@@ -21,13 +21,27 @@ export type SyncOutcome =
 
 /** Saves how a sync ended and when the next one runs. After a day of failures, and when
  *  the source gets paused, it also tells the owner. Runs in the transaction that closes
- *  the job, so a source is never left on "syncing" without a job. */
+ *  the job, so a source is never left on "syncing" without a job. Returns whether the
+ *  sync got paused or left its pause, which changes the note on every page. */
 export async function recordSyncOutcome(
   tx: Tx,
   gitSourceId: string,
   outcome: SyncOutcome,
-): Promise<void> {
+): Promise<boolean> {
   const now = new Date();
+  const sources = await tx
+    .select({
+      projectId: gitSources.projectId,
+      failingSince: gitSources.failingSince,
+      failureNotifiedAt: gitSources.failureNotifiedAt,
+      pausedAt: gitSources.pausedAt,
+    })
+    .from(gitSources)
+    .where(eq(gitSources.id, gitSourceId))
+    .for("update");
+  if (sources.length === 0) return false;
+  const { projectId, ...state } = sources[0];
+
   if (outcome.status === "synced") {
     await tx
       .update(gitSources)
@@ -40,30 +54,28 @@ export async function recordSyncOutcome(
         updatedAt: now,
       })
       .where(eq(gitSources.id, gitSourceId));
-    return;
+    return state.pausedAt !== null;
   }
 
-  const sources = await tx
-    .select({
-      projectId: gitSources.projectId,
-      failingSince: gitSources.failingSince,
-      failureNotifiedAt: gitSources.failureNotifiedAt,
-      pausedAt: gitSources.pausedAt,
-    })
-    .from(gitSources)
-    .where(eq(gitSources.id, gitSourceId))
-    .for("update");
-  if (sources.length === 0) return;
-  const { projectId, ...state } = sources[0];
   const { message, retryAfterSeconds } = outcome;
   const { schedule, notice } = scheduleAfterFailure(state, now, retryAfterSeconds);
-
   await tx
     .update(gitSources)
     .set({ syncStatus: "error", syncError: message, ...schedule, updatedAt: now })
     .where(eq(gitSources.id, gitSourceId));
-  if (notice === null) return;
+  if (notice !== null) {
+    await tellOwner(tx, projectId, notice, schedule.failingSince ?? now, message);
+  }
+  return notice === "paused";
+}
 
+async function tellOwner(
+  tx: Tx,
+  projectId: string,
+  notice: FailureNotice,
+  failingSince: Date,
+  reason: string,
+): Promise<void> {
   const owners = await tx
     .select({
       userId: users.id,
@@ -90,8 +102,8 @@ export async function recordSyncOutcome(
     kind: "sync_failure",
     ...failureMessage(notice, {
       project: projectName ?? projectSlug,
-      failingSince: schedule.failingSince ?? now,
-      reason: message,
+      failingSince,
+      reason,
       linkUrl,
     }),
     linkUrl,
@@ -101,6 +113,8 @@ export async function recordSyncOutcome(
 
 const dateFormatter = new Intl.DateTimeFormat("en", { dateStyle: "long", timeZone: "UTC" });
 
+// The body is Markdown, and any org member can name a project. The name stays in the
+// subject, which is plain text, so it can't put a link into a message from docolin.
 function failureMessage(
   notice: FailureNotice,
   details: { project: string; failingSince: Date; reason: string; linkUrl: string },
@@ -112,7 +126,7 @@ function failureMessage(
     return {
       subject: `${project} isn't syncing`,
       preview: `Syncs have failed since ${since}.`,
-      bodyMarkdown: `Syncs for **${project}** have failed since ${since}.
+      bodyMarkdown: `Syncs have failed since ${since}.
 
 **Reason:** ${reason}
 
@@ -124,7 +138,7 @@ ${button}`,
   return {
     subject: `Sync paused for ${project}`,
     preview: `Syncs have failed for more than ${String(PAUSE_AFTER_DAYS)} days.`,
-    bodyMarkdown: `Syncs for **${project}** have failed since ${since}, so docolin stopped trying.
+    bodyMarkdown: `Syncs have failed since ${since}, so docolin stopped trying.
 
 **Reason:** ${reason}
 
