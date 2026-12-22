@@ -297,10 +297,19 @@ async function runDrainStep(
     const remaining = [...job.pending];
     const deadline = Date.now() + CHUNK_BUDGET_MS;
     while (remaining.length > 0 && Date.now() < deadline) {
-      const batchPaths = remaining.splice(0, BATCH_SIZE);
-      const batch = await processPlanBatch(ctx, plan, batchPaths);
-      mergeCounts(counts, batch.counts);
-      changedPaths.push(...batch.changedPaths);
+      try {
+        const batch = await processPlanBatch(ctx, plan, remaining.slice(0, BATCH_SIZE));
+        mergeCounts(counts, batch.counts);
+        changedPaths.push(...batch.changedPaths);
+      } catch (err) {
+        // A download or a query can always fail. Save the batches before this one, so
+        // that a retry doesn't repeat them. The next step starts with the failed batch
+        // and gives it all its tries.
+        if (remaining.length === job.pending.length) throw err;
+        logDrainFailure(job, err);
+        break;
+      }
+      remaining.splice(0, BATCH_SIZE);
     }
     const done = remaining.length === 0;
     return await saveStep(job, {
@@ -320,7 +329,7 @@ async function runDrainStep(
   return await concludeOrReplan(job, { status: "synced", commit: plan.targetSha });
 }
 
-async function handleDrainFailure(job: SyncJobRow, err: unknown): Promise<boolean> {
+function logDrainFailure(job: SyncJobRow, err: unknown): void {
   const detail = err instanceof Error ? err.message : String(err);
   console.error("sync drain chunk failed", {
     gitSourceId: job.gitSourceId,
@@ -328,6 +337,10 @@ async function handleDrainFailure(job: SyncJobRow, err: unknown): Promise<boolea
     attempts: job.attempts,
     detail,
   });
+}
+
+async function handleDrainFailure(job: SyncJobRow, err: unknown): Promise<boolean> {
+  logDrainFailure(job, err);
   if (job.attempts >= MAX_ATTEMPTS) return await giveUp(job);
   // Transient failure: free the lease so the next kick / cron tick retries the same
   // step. A plan has to finish even if a newer push is waiting, because renames and
@@ -353,7 +366,6 @@ function countsFromJob(c: Record<string, number | undefined>): SyncRunCounts {
     updated: c.updated ?? 0,
     deleted: c.deleted ?? 0,
     renamed: c.renamed ?? 0,
-    errored: c.errored ?? 0,
   };
 }
 
@@ -365,7 +377,6 @@ function countsToRecord(c: SyncRunCounts): Record<string, number> {
     updated: c.updated,
     deleted: c.deleted,
     renamed: c.renamed,
-    errored: c.errored,
   };
 }
 

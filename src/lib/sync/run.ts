@@ -47,7 +47,6 @@ export interface SyncRunCounts {
   updated: number;
   deleted: number;
   renamed: number;
-  errored: number;
 }
 
 export const ZERO_COUNTS: SyncRunCounts = {
@@ -55,7 +54,6 @@ export const ZERO_COUNTS: SyncRunCounts = {
   updated: 0,
   deleted: 0,
   renamed: 0,
-  errored: 0,
 };
 
 // ---------- top-level orchestration ----------
@@ -167,7 +165,6 @@ export function mergeCounts(into: SyncRunCounts, from: SyncRunCounts): void {
   into.updated += from.updated;
   into.deleted += from.deleted;
   into.renamed += from.renamed;
-  into.errored += from.errored;
 }
 
 // ---------- modes ----------
@@ -739,9 +736,7 @@ async function processFiles(
   mintlifyIconLibrary: MintlifyIconLibrary,
 ): Promise<{ counts: SyncRunCounts; changedPaths: string[] }> {
   const counts: SyncRunCounts = { ...ZERO_COUNTS };
-  // Source paths whose latest URL is now stale. Drives the cache purge. Errored
-  // files are excluded (no new version was published, so the cached HTML still
-  // matches what's in the DB).
+  // Source paths whose latest URL is now stale. Drives the cache purge.
   const changedPaths: string[] = [];
 
   const fileCtx: ProcessFileContext = {
@@ -760,10 +755,15 @@ async function processFiles(
     mintlify,
   };
 
-  for (const path of toProcess) {
-    const result = await processFile(path, fileCtx);
-    const published = await applyFileResult(ctx.projectId, path, result, counts);
-    if (published) changedPaths.push(path);
+  try {
+    for (const path of toProcess) {
+      const result = await processFile(path, fileCtx);
+      await applyFileResult(ctx.projectId, path, result, counts, changedPaths);
+    }
+  } finally {
+    // These pages are live now, and a sync that gives up never reaches the purge in
+    // finalizePlan.
+    await purgeChangedDocos(ctx, changedPaths);
   }
 
   for (const path of toDelete) {
@@ -783,9 +783,12 @@ async function applyFileResult(
   filePath: string,
   result: ProcessFileResult,
   counts: SyncRunCounts,
-): Promise<boolean> {
+  changedPaths: string[],
+): Promise<void> {
   if (result.status === "errored") {
-    counts.errored += 1;
+    // The file passed validation at this same commit, so this is almost always a failed
+    // download. Throwing makes the drain retry the step. Moving on would save the sync as
+    // finished while the file still shows its old version.
     await recordFileError(
       projectId,
       filePath,
@@ -793,20 +796,16 @@ async function applyFileResult(
       result.errorMessage,
       result.errorDetails,
     );
-    return false;
+    throw Error(result.errorMessage);
   }
-  if (result.status === "skipped") {
-    // An opted-out README: not an error, so any stale one clears. When the skip
-    // tombstoned a previously-synced doco, the rendered page changed (deletion
-    // banner), so count it and let the caller purge its URL.
-    if (result.tombstoned) counts.deleted += 1;
-    await clearFileError(projectId, filePath);
-    return result.tombstoned;
-  }
+  // An opted-out README is skipped. That only changes its page (deletion banner) if it
+  // was a doco before.
+  if (result.status !== "skipped" || result.tombstoned) changedPaths.push(filePath);
+  if (result.status === "skipped" && result.tombstoned) counts.deleted += 1;
   if (result.status === "created") counts.created += 1;
   if (result.status === "updated") counts.updated += 1;
+  // Last, because it can fail, and the page has already changed by now.
   await clearFileError(projectId, filePath);
-  return true;
 }
 
 // ---------- sitemap subtree re-resolution ----------

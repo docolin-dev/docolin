@@ -3,8 +3,7 @@ import type { ModeBase } from "./run";
 import { SITE_URL } from "$lib/site";
 void mock.module("$env/dynamic/private", () => ({ env: {} }));
 const { runWithDb } = await import("$lib/server/db");
-const { buildPlan, validatePlanBatch, planErrorCount, processPlanBatch, finalizePlan } =
-  await import("./run");
+const { buildPlan, validatePlanBatch, planErrorCount, processPlanBatch } = await import("./run");
 const purge = await import("./cache-purge");
 
 for (const failure of ["validation", "processing"]) {
@@ -73,10 +72,9 @@ for (const failure of ["validation", "processing"]) {
           expect(errors).toEqual(["docs/broken.md"]);
         } else {
           expect(errors).toHaveLength(0);
-          const batch = await processPlanBatch(ctx, plan, plan.pending);
+          const batch = await processPlanBatch(ctx, plan, plan.pending).catch(() => "failed");
+          expect(batch).toBe("failed");
           expect(errors).toEqual([to]);
-          expect(batch.changedPaths).toEqual([]);
-          await finalizePlan(ctx, plan, batch.counts, batch.changedPaths);
         }
       });
       const urls = flush.mock.calls.flatMap(([keys]) => keys);

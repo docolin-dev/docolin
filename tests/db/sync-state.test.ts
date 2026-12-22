@@ -3,7 +3,8 @@ import { sql } from "drizzle-orm";
 import type { ModeBase } from "../../src/lib/sync/run";
 import { context, gate, withJob, type Tx } from "./sync-fixture";
 
-const { gitSources, inboxMessages, syncJobs } = await import("../../src/lib/server/db/schema");
+const { gitSources, inboxMessages, syncFileErrors, syncJobs } =
+  await import("../../src/lib/server/db/schema");
 const run = await import("../../src/lib/sync/run");
 const { drainSyncJob, enqueueSync } = await import("../../src/lib/sync/job");
 const { POST: runCron } = await import("../../src/routes/api/cron/sync/+server");
@@ -241,6 +242,106 @@ for (const { name, phase, attempts, expected } of [
     TIMEOUT_MS,
   );
 }
+
+test(
+  "a file that can't be downloaded again is retried, and never counts as synced",
+  async () => {
+    await withJob(async (tx, source, project) => {
+      await tx.execute(
+        sql`create temp table sync_file_errors(like public.sync_file_errors including defaults including indexes) on commit drop`,
+      );
+      await planWithNewerPush(tx, "processing", 0);
+      const now = new Date();
+      await tx.update(syncJobs).set({ plannedAt: now, requestedAt: now });
+      await tx
+        .update(gitSources)
+        .set({ lastSyncedCommit: "base", failingSince: now, pausedAt: now });
+      const ctx = context(source, project, "A", "docs", () => Promise.resolve());
+      ctx.forge.fetchFile = () =>
+        Promise.resolve({ ok: false, reason: "network_error", message: "offline" });
+      const load = spyOn(run, "loadSyncContext").mockResolvedValue({
+        ctx,
+        lastSyncedCommit: "base",
+      });
+      try {
+        for (let attempt = 1; attempt < 5; attempt++) {
+          expect(await drainSyncJob(source, bucket)).toEqual({ more: true });
+          expect(await tx.select().from(syncJobs)).toMatchObject([
+            { phase: "processing", pending: ["docs/guide.md"], attempts: attempt },
+          ]);
+        }
+        expect(await drainSyncJob(source, bucket)).toEqual({ more: false });
+        const [state] = await tx
+          .select({
+            status: gitSources.syncStatus,
+            commit: gitSources.lastSyncedCommit,
+            pausedAt: gitSources.pausedAt,
+          })
+          .from(gitSources);
+        expect(state).toEqual({ status: "error", commit: "base", pausedAt: now });
+        // The project page names the file.
+        expect(await tx.select().from(syncFileErrors)).toMatchObject([
+          { filePath: "docs/guide.md", errorCode: "fetch_failed" },
+        ]);
+      } finally {
+        load.mockRestore();
+      }
+    });
+  },
+  TIMEOUT_MS,
+);
+
+test(
+  "a sync finishes when every batch fails once, without repeating finished batches",
+  async () => {
+    await withJob(async (tx, source, project) => {
+      await planWithNewerPush(tx, "processing", 0);
+      const files = Array.from({ length: 24 }, (_, i) => `docs/${String(i)}.md`);
+      const now = new Date();
+      await tx.update(syncJobs).set({ pending: files, plannedAt: now, requestedAt: now });
+      const load = spyOn(run, "loadSyncContext").mockResolvedValue({
+        ctx: context(source, project, "A", "docs", () => Promise.resolve()),
+        lastSyncedCommit: "base",
+      });
+      const failed = new Set<string>();
+      const published: string[] = [];
+      const processBatch = spyOn(run, "processPlanBatch").mockImplementation(
+        (_ctx, _plan, paths) => {
+          if (!failed.has(paths[0])) {
+            failed.add(paths[0]);
+            return Promise.reject(Error("offline"));
+          }
+          published.push(...paths);
+          return Promise.resolve({
+            counts: { ...run.ZERO_COUNTS, updated: paths.length },
+            changedPaths: paths,
+          });
+        },
+      );
+      try {
+        // Six batches of four files. Each step but the last ends on a batch's first try.
+        for (let step = 1; step <= 7; step++) {
+          expect(await drainSyncJob(source, bucket)).toEqual({ more: true });
+        }
+        expect(published).toEqual(files);
+        expect(await tx.select().from(syncJobs)).toMatchObject([
+          {
+            phase: "finalizing",
+            plan: { targetSha: "A" },
+            pending: [],
+            changedPaths: files,
+            counts: { updated: files.length },
+            attempts: 0,
+          },
+        ]);
+      } finally {
+        load.mockRestore();
+        processBatch.mockRestore();
+      }
+    });
+  },
+  TIMEOUT_MS,
+);
 
 test(
   "a finished sync is saved even when a newer push is waiting",
