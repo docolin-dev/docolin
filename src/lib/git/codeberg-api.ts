@@ -61,14 +61,20 @@ async function codebergFetch<T>(
   }
 
   if (res.status === 401) {
-    return { ok: false, reason: "auth_error", message: "Codeberg rejected docolin's access token" };
+    return {
+      ok: false,
+      reason: "auth_error",
+      message: "Codeberg wants a valid access token from docolin.",
+    };
   }
-  // Only public repos are synced, so a 403 means Codeberg is blocking docolin itself.
+  // Codeberg answers 404 for private repos, so a 403 is about docolin, not the repo:
+  // a block, or a token without repo access.
   if (res.status === 403) {
     return {
       ok: false,
       reason: "auth_error",
-      message: "Codeberg is blocking docolin right now. This isn't a problem with your repo.",
+      message:
+        "Codeberg is refusing docolin's requests right now. This isn't a problem with your repo.",
     };
   }
   if (res.status === 404) {

@@ -1006,7 +1006,7 @@
   "dashboard_new_project_error_invalid_url": "Das sieht nicht nach einer GitHub- oder Codeberg-Repo-URL aus.",
   "dashboard_new_project_error_repo_not_found": "Wir konnten das Repo nicht finden. Prüfe, ob es öffentlich ist und die URL stimmt.",
   "dashboard_new_project_error_rate_limited": "Wir werden gerade rate-limited. Bitte gleich erneut versuchen.",
-  "dashboard_new_project_error_blocked": "Codeberg blockiert docolin gerade. Das liegt nicht an deinem Repo.",
+  "dashboard_new_project_error_blocked": "Codeberg lehnt Anfragen von docolin gerade ab. Das liegt nicht an deinem Repo.",
   "dashboard_new_project_error_private": "Private Repos werden noch nicht unterstützt. Mach es öffentlich oder wähl ein anderes.",
   "dashboard_new_project_error_network": "Konnten das Repo nicht prüfen. Bitte gleich erneut versuchen.",
   "dashboard_new_project_error_provision_failed": "Projekt konnte nicht erstellt werden. Bitte erneut versuchen.",

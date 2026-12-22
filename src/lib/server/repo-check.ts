@@ -31,7 +31,7 @@ interface RepoProbe {
 async function probe(
   apiUrl: string,
   headers: Record<string, string>,
-  // GitHub answers 403 for rate limits, Codeberg for blocked clients.
+  // GitHub answers 403 for rate limits, Codeberg when it refuses docolin itself.
   forbiddenReason: "rate_limited" | "blocked",
 ): Promise<RepoProbe | Extract<RepoCheckResult, { ok: false }>> {
   // try-catch: live network call; a transient failure must surface as the

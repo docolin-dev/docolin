@@ -1,12 +1,16 @@
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { verifyForgeRepo } from "./repo-check";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+
+void mock.module("$env/dynamic/private", () => ({ env: {} }));
+
+const { verifyForgeRepo } = await import("./repo-check");
 
 describe("verifyForgeRepo", () => {
-  const fetchSpy = spyOn(globalThis, "fetch");
-  afterEach(() => fetchSpy.mockReset());
+  afterEach(() => {
+    mock.restore();
+  });
 
   it("reads a 403 as a block on Codeberg and as a rate limit on GitHub", async () => {
-    fetchSpy.mockImplementation((() =>
+    spyOn(globalThis, "fetch").mockImplementation((() =>
       Promise.resolve(new Response(null, { status: 403 }))) as unknown as typeof fetch);
     expect(await verifyForgeRepo("https://codeberg.org/acme/docs")).toEqual({
       ok: false,

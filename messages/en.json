@@ -1006,7 +1006,7 @@
   "dashboard_new_project_error_invalid_url": "That doesn't look like a GitHub or Codeberg repo URL.",
   "dashboard_new_project_error_repo_not_found": "We couldn't find that repo. Check it's public and the URL is correct.",
   "dashboard_new_project_error_rate_limited": "We're being rate-limited. Try again in a moment.",
-  "dashboard_new_project_error_blocked": "Codeberg is blocking docolin right now. This isn't a problem with your repo.",
+  "dashboard_new_project_error_blocked": "Codeberg is refusing docolin's requests right now. This isn't a problem with your repo.",
   "dashboard_new_project_error_private": "Private repos aren't supported yet. Make it public or pick a different one.",
   "dashboard_new_project_error_network": "Couldn't check that repo. Try again in a moment.",
   "dashboard_new_project_error_provision_failed": "Couldn't create the project. Try again.",
