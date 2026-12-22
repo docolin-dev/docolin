@@ -1,15 +1,15 @@
-import { and, eq, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { Queue, R2Bucket } from "@cloudflare/workers-types";
 import { dev } from "$app/environment";
 import { db } from "$lib/server/db";
 import { gitSources, syncJobs, type SyncJobPlan } from "$lib/server/db/schema";
+import { recordSyncOutcome, type SyncOutcome } from "./outcome";
 import type { SyncQueueMessage } from "./queue";
 import {
   atomicGateMessage,
   buildPlan,
   finalizePlan,
   loadSyncContext,
-  markError,
   mergeCounts,
   planErrorCount,
   processPlanBatch,
@@ -38,7 +38,7 @@ const CHUNK_BUDGET_MS = 15_000;
 // Files per processPlanBatch call. Small so a chunk overshoots the budget by at
 // most one batch, and large enough to share the sitemap resolver cache.
 const BATCH_SIZE = 4;
-// Consecutive chunk failures before a job is marked error and dropped.
+// Tries for one chunk before the job is marked error and dropped.
 const MAX_ATTEMPTS = 5;
 
 type SyncJobRow = typeof syncJobs.$inferSelect;
@@ -71,17 +71,31 @@ export async function enqueueSync(projectId: string, opts: EnqueueOptions): Prom
   const gitSourceId = sources[0].id;
   const now = new Date();
 
-  await db
-    .insert(syncJobs)
-    .values({ gitSourceId, projectId, force, requestedAt: now })
-    .onConflictDoUpdate({
-      target: syncJobs.gitSourceId,
-      set: { force: sql`${syncJobs.force} or ${force}`, requestedAt: now, updatedAt: now },
-    });
-  await db
-    .update(gitSources)
-    .set({ syncStatus: "syncing", updatedAt: now })
-    .where(eq(gitSources.id, gitSourceId));
+  // One transaction, like the end of a job in concludeOrReplan: a source is "syncing"
+  // exactly as long as it has a job. Otherwise a paused source could be left on
+  // "syncing" for good, because neither the cron nor Refresh would start it again.
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(syncJobs)
+      .values({ gitSourceId, projectId, force, requestedAt: now })
+      .onConflictDoUpdate({
+        target: syncJobs.gitSourceId,
+        set: {
+          force: sql`${syncJobs.force} or ${force}`,
+          // Always later than the last request, even if this one was held up, so a
+          // running plan can't mistake it for a push it already covers.
+          requestedAt: sql`greatest(excluded.requested_at, ${syncJobs.requestedAt} + interval '1 millisecond')`,
+          // Before planning, a push gets its own tries. A plan that is already running
+          // keeps its count, or frequent pushes would let it crash forever.
+          attempts: sql`case when ${syncJobs.phase} = 'pending' then 0 else ${syncJobs.attempts} end`,
+          updatedAt: now,
+        },
+      });
+    await tx
+      .update(gitSources)
+      .set({ syncStatus: "syncing", updatedAt: now })
+      .where(eq(gitSources.id, gitSourceId));
+  });
 
   if (dev) {
     // No queue consumer runs in `vite dev`, so a sent message would never be
@@ -142,7 +156,12 @@ export async function drainSyncJob(
   const now = new Date();
   const claimed = await db
     .update(syncJobs)
-    .set({ leaseUntil: new Date(now.getTime() + LEASE_MS), updatedAt: now })
+    .set({
+      leaseUntil: new Date(now.getTime() + LEASE_MS),
+      // Counted before the work, because a worker that is killed can't count itself.
+      attempts: sql`${syncJobs.attempts} + 1`,
+      updatedAt: now,
+    })
     .where(
       and(
         eq(syncJobs.gitSourceId, gitSourceId),
@@ -154,6 +173,8 @@ export async function drainSyncJob(
   // finishes), so there is nothing for us to continue.
   if (claimed.length === 0) return { more: false };
   const job = claimed[0];
+  // Every earlier try was killed before it could report a failure.
+  if (job.attempts > MAX_ATTEMPTS) return { more: await giveUp(job) };
 
   try {
     return { more: await runDrainStep(job, bucket, deferredPurges) };
@@ -193,22 +214,14 @@ async function runDrainStep(
 ): Promise<boolean> {
   const loaded = await loadSyncContext(job.projectId, bucket);
   if ("terminal" in loaded) {
-    // Project gone / deleted / unsupported: the loader already wrote terminal
-    // state. Drop the job.
-    await db.delete(syncJobs).where(ownsClaim(job));
-    return false;
+    return await concludeOrReplan(job, loaded.terminal);
   }
   const { lastSyncedCommit } = loaded;
   const ctx = { ...loaded.ctx, deferredPurges };
 
   if (job.phase === "pending") {
     const planned = await buildPlan(ctx, lastSyncedCommit, job.force);
-    if (planned.kind === "terminal") {
-      // No-op idle / error / rate-limited already written by buildPlan. Conclude
-      // the job, unless a push landed during buildPlan (requestedAt moved past
-      // the claim) in which case replan to the new HEAD rather than dropping it.
-      return await concludeOrReplan(job, job.requestedAt);
-    }
+    if (planned.kind === "terminal") return await concludeOrReplan(job, planned.outcome);
     const plan = planned.plan;
     const stored: SyncJobPlan = {
       isInitial: plan.isInitial,
@@ -263,8 +276,9 @@ async function runDrainStep(
     // lastSyncedCommit); a push that arrived during validation re-plans instead.
     const errorCount = await planErrorCount(job.projectId, plan.processedSeed);
     if (errorCount > 0) {
-      return await concludeOrReplan(job, null, async () => {
-        await markError(job.gitSourceId, atomicGateMessage(errorCount), ZERO_COUNTS);
+      return await concludeOrReplan(job, {
+        status: "failed",
+        message: atomicGateMessage(errorCount),
       });
     }
     // All clean: commit. Reset pending to the full upsert set for processing.
@@ -302,9 +316,7 @@ async function runDrainStep(
   const counts = countsFromJob(job.counts);
   const changedPaths = [...job.changedPaths];
   await finalizePlan(ctx, plan, counts, changedPaths);
-
-  // Conclude on success, or re-plan if a push arrived during this sync.
-  return await concludeOrReplan(job, null);
+  return await concludeOrReplan(job, { status: "synced", commit: plan.targetSha });
 }
 
 async function handleDrainFailure(job: SyncJobRow, err: unknown): Promise<boolean> {
@@ -315,25 +327,19 @@ async function handleDrainFailure(job: SyncJobRow, err: unknown): Promise<boolea
     attempts: job.attempts,
     detail,
   });
-  const attempts = job.attempts + 1;
-  if (attempts >= MAX_ATTEMPTS) {
-    // Out of retries: mark the source errored and drop the job, UNLESS a push
-    // arrived since we claimed it (requestedAt moved past the watermark) in which
-    // case replan to the new HEAD instead of erroring out and losing it. The
-    // delete-or-replan is atomic, so a push landing right here can't be dropped.
-    return await concludeOrReplan(job, job.requestedAt, async () => {
-      await markError(
-        job.gitSourceId,
-        "The sync failed repeatedly. Try resyncing, and report it if it keeps happening.",
-        ZERO_COUNTS,
-      );
-    });
-  }
-  // Transient failure: replan if a newer push landed, otherwise bump attempts and
-  // free the lease so the next kick / cron tick retries the same plan (a push that
-  // lands later is still caught by the finalize-time replan).
-  if (await replanIfSuperseded(job)) return true;
-  return await saveStep(job, { attempts });
+  if (job.attempts >= MAX_ATTEMPTS) return await giveUp(job);
+  // Transient failure: free the lease so the next kick / cron tick retries the same
+  // step. A plan has to finish even if a newer push is waiting, because renames and
+  // files may already be live: the next plan starts from the last finished commit, so
+  // it would never remove a doco that only the unfinished one contained.
+  return await saveStep(job, {});
+}
+
+async function giveUp(job: SyncJobRow): Promise<boolean> {
+  return await concludeOrReplan(job, {
+    status: "failed",
+    message: "The sync failed repeatedly. Try resyncing, and report it if it keeps happening.",
+  });
 }
 
 function planFromJob(stored: SyncJobPlan, pending: string[]): SyncPlan {
@@ -362,50 +368,45 @@ function countsToRecord(c: SyncRunCounts): Record<string, number> {
   };
 }
 
-// Concludes a drained job: onConcluded runs the terminal effect (nothing on a
-// clean success, markError on an aborted validate). But if a push arrived since
-// the plan, it re-plans instead so the new HEAD is picked up. The conditional
-// delete is atomic, so a concurrent enqueue between the check and the delete
-// can't be lost.
-//
-// watermark fixes the cutoff: a Date pins it to the drain's claim time (the
-// pending-phase terminal, before a plan and its plannedAt exist); null compares
-// against the row's plannedAt, the requestedAt the active plan was built for
-// (validate / finalize).
-async function concludeOrReplan(
-  job: SyncJobRow,
-  watermark: Date | null,
-  onConcluded?: () => Promise<void>,
-): Promise<boolean> {
-  const covered =
-    watermark === null
-      ? lte(syncJobs.requestedAt, syncJobs.plannedAt)
-      : lte(syncJobs.requestedAt, watermark);
-  const deleted = await db
-    .delete(syncJobs)
-    .where(and(ownsClaim(job), covered))
-    .returning({ gitSourceId: syncJobs.gitSourceId });
-  if (deleted.length > 0) {
-    await onConcluded?.();
-    return false;
-  }
-  if (!(await saveStep(job, resetToPendingSet()))) return false;
-  await markSyncingBestEffort(job.gitSourceId);
-  return true;
+// Ends a job and saves its outcome (null when the project is gone), in one
+// transaction and only while this worker still owns the job. If a push arrived that
+// the job doesn't cover, it re-plans instead so the new HEAD is picked up. The
+// conditional delete is atomic, so a concurrent enqueue between the check and the
+// delete can't be lost.
+async function concludeOrReplan(job: SyncJobRow, outcome: SyncOutcome | null): Promise<boolean> {
+  return await db.transaction(async (tx) => {
+    const deleted = await tx
+      .delete(syncJobs)
+      .where(and(ownsClaim(job), lte(syncJobs.requestedAt, coveredRequest(job))))
+      .returning({ gitSourceId: syncJobs.gitSourceId });
+    if (deleted.length > 0) {
+      if (outcome !== null) await recordSyncOutcome(tx, job.gitSourceId, outcome);
+      return false;
+    }
+
+    const replanned = await tx
+      .update(syncJobs)
+      .set(resetToPendingSet())
+      .where(ownsClaim(job))
+      .returning({ gitSourceId: syncJobs.gitSourceId });
+    if (replanned.length === 0) return false;
+    // A failure no longer matters, but a success is live, and the next plan has to
+    // start from its commit.
+    if (outcome?.status === "synced") {
+      await recordSyncOutcome(tx, job.gitSourceId, outcome);
+      await tx
+        .update(gitSources)
+        .set({ syncStatus: "syncing" })
+        .where(eq(gitSources.id, job.gitSourceId));
+    }
+    return true;
+  });
 }
 
-// Atomically replans only when a newer enqueue advanced requestedAt past the
-// claim watermark; returns whether it did. Used on chunk failure so a push that
-// lands mid-failure isn't lost behind retries of a now-stale plan.
-async function replanIfSuperseded(job: SyncJobRow): Promise<boolean> {
-  const rows = await db
-    .update(syncJobs)
-    .set(resetToPendingSet())
-    .where(and(ownsClaim(job), gt(syncJobs.requestedAt, job.requestedAt)))
-    .returning({ gitSourceId: syncJobs.gitSourceId });
-  if (rows.length === 0) return false;
-  await markSyncingBestEffort(job.gitSourceId);
-  return true;
+// The newest request this job's work includes: the one its plan was built for, or
+// the one it was claimed with while there is no plan yet.
+function coveredRequest(job: SyncJobRow): Date {
+  return job.plan === null ? job.requestedAt : (job.plannedAt ?? job.requestedAt);
 }
 
 // The reset that returns a job to the pending phase, discarding the stale plan
@@ -430,17 +431,4 @@ function resetToPendingSet(): {
     leaseUntil: null,
     updatedAt: new Date(),
   };
-}
-
-async function markSyncingBestEffort(gitSourceId: string): Promise<void> {
-  // The reset has already released the lease. A stale badge must not prevent
-  // the drain from sending the next queue message for the pending job.
-  try {
-    await db
-      .update(gitSources)
-      .set({ syncStatus: "syncing", updatedAt: new Date() })
-      .where(eq(gitSources.id, gitSourceId));
-  } catch {
-    console.error("sync: failed to refresh status after replan", { gitSourceId });
-  }
 }

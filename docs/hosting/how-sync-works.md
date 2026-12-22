@@ -47,6 +47,14 @@ A sync runs in two cases today:
 
 Each sync compares your repo against the last commit docolin saw, and only processes what changed. To pull a new commit sooner than the next poll, hit **Refresh** on the project page, or turn on [auto-sync on push](./auto-sync-on-push.md) so a webhook syncs the moment you push. The poll (plus Refresh) is the fallback that keeps everything current.
 
+## When syncing keeps failing
+
+If a sync fails, docolin tries again after about 15 minutes, then waits longer each time, up to a day. After a day of failures, the owner gets a message in their docolin inbox.
+
+After 30 days, docolin **pauses** the sync. The docos stay online with a note that says when they last synced. Once you've fixed the problem, push a change (with auto-sync on) or hit **Refresh**. The first sync that works turns everything back on.
+
+A repo that goes private, moves, or gets deleted works the same way. Its docos stay online. To take them down, [delete the project](./manage-project.md).
+
 ## Every change is a version
 
 When a doco file changes, docolin writes a **new version** instead of overwriting the old one. So every guide carries its full history, labelled by your git tags (or the commit it came from), and [verification](../concepts/verification.md) is tracked per version: a fresh edit starts earning its own confirmations while keeping the lineage's standing.

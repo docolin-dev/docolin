@@ -30,6 +30,12 @@ export const gitSources = pgTable(
     lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
     syncStatus: text("sync_status").notNull().default("idle").$type<"idle" | "syncing" | "error">(),
     syncError: text("sync_error"),
+    // Retry schedule, see src/lib/sync/schedule.ts. next_sync_at null is due now,
+    // unless paused_at is set.
+    nextSyncAt: timestamp("next_sync_at", { withTimezone: true }),
+    failingSince: timestamp("failing_since", { withTimezone: true }),
+    failureNotifiedAt: timestamp("failure_notified_at", { withTimezone: true }),
+    pausedAt: timestamp("paused_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },

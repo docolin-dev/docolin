@@ -16,6 +16,7 @@
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import FileCode from "@lucide/svelte/icons/file-code";
   import Flag from "@lucide/svelte/icons/flag";
+  import History from "@lucide/svelte/icons/history";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import PawPrint from "@lucide/svelte/icons/paw-print";
   import DocoViewerNavbar from "$lib/components/DocoViewerNavbar.svelte";
@@ -1103,6 +1104,13 @@
             </p>
           </div>
         </div>
+      {:else if data.gitSource.notSyncedSince}
+        <p class="text-muted-foreground mb-6 flex items-start gap-3 border p-4 text-sm">
+          <History class="mt-0.5 size-4 shrink-0" />
+          {m.doco_not_synced_since({
+            date: dateFormatter.format(new Date(data.gitSource.notSyncedSince)),
+          })}
+        </p>
       {/if}
 
       <!-- Rendered body. .prose handles typography; the markdown renderer emits

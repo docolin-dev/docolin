@@ -10,6 +10,7 @@ import {
   users,
 } from "$lib/server/db/schema";
 import { captureRootStatsUrls, captureStatsUrls, purgeCacheUrls } from "$lib/sync/cache-purge";
+import { NEW_SCHEDULE } from "$lib/sync/schedule";
 import type { ForgeProvider } from "$lib/git/forge";
 
 // Org administration: members, rename, delete. Authority model matches the
@@ -251,6 +252,7 @@ export async function reviveGitProject(
           repoUrl: repo.repoUrl,
           defaultBranch: repo.defaultBranch,
           subpath: repo.subpath,
+          ...NEW_SCHEDULE,
           updatedAt: now,
         },
       });

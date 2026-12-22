@@ -62,7 +62,7 @@ export const syncJobs = pgTable(
     // 'validating' -> checking every changed file (the atomic gate); a broken
     //                 file blocks the whole sync, nothing is written
     // 'processing' -> draining `pending` paths in budget-bounded batches
-    // 'finalizing' -> all files processed; run deletes / sweep / sitemap / markIdle
+    // 'finalizing' -> all files processed; run deletes / sweep / sitemap
     phase: text("phase")
       .notNull()
       .default("pending")
@@ -96,8 +96,9 @@ export const syncJobs = pgTable(
     // The worker draining this job holds the lease until this time. Null = free.
     // A lapsed lease is reclaimable (crash recovery).
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
-    // Consecutive chunk failures; a poison job is marked error and dropped at the
-    // cap so it can't spin forever.
+    // Chunks started since the last one that finished. Counted at the start, so a
+    // worker that is killed mid-chunk counts too; a poison job is marked error and
+    // dropped at the cap so it can't spin forever.
     attempts: integer("attempts").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
