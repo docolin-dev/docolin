@@ -13,6 +13,7 @@ import {
 } from "./sitemap";
 import type { Sitemap } from "./sitemap-schema";
 import { isDocoFile } from "./file-scope";
+import { findLeftovers } from "./leftovers";
 import {
   findMintlifyConfig,
   configPathsFor,
@@ -196,7 +197,9 @@ async function planInitialSync(ctx: ModeBase): Promise<PlanResult> {
   const versionTag = await resolveTagForSha(ctx.forge, resolvedSha);
   // Mintlify repos convert per-file and take their sidebar from the config's nav;
   // a docolin repo uses the doco_sitemap.yaml cascade.
-  const mintlify = await resolveMintlify(ctx, resolvedSha, blobPaths);
+  const detected = await resolveMintlify(ctx, resolvedSha, blobPaths);
+  if (!detected.ok) return { kind: "terminal", outcome: forgeFailure(detected) };
+  const mintlify = detected.value;
   const ctx2: ModeBase = { ...ctx, subpath: mintlify?.subpath ?? ctx.subpath };
 
   const eligible: string[] = [];
@@ -261,17 +264,21 @@ interface MintlifyMode {
 // Decides whether this repo is a Mintlify docs project for this sync. An initial
 // sync passes the file tree (so a nested docs.json is found and its directory
 // persisted as the subpath); an incremental sync passes null and the known
-// subpath is probed. Returns null for a normal docolin repo.
+// subpath is probed. The value is null for a normal docolin repo. A config that
+// can't be downloaded is a failure, because without it every `.mdx` file and the
+// sidebar would be ignored.
 async function resolveMintlify(
   ctx: ModeBase,
   ref: string,
   treePaths: string[] | null,
-): Promise<MintlifyMode | null> {
-  const configPath =
+): Promise<GitHubResult<MintlifyMode | null>> {
+  const found: GitHubResult<string | null> =
     treePaths !== null
-      ? findMintlifyConfig(treePaths, ctx.subpath)
+      ? { ok: true, value: findMintlifyConfig(treePaths, ctx.subpath) }
       : await findConfigByFetch(ctx, ref);
-  if (configPath === null) return null;
+  if (!found.ok) return found;
+  const configPath = found.value;
+  if (configPath === null) return { ok: true, value: null };
 
   const docsDir = docsDirForConfig(configPath);
   const userSubpath = ctx.subpath !== null && ctx.subpath.length > 0 ? ctx.subpath : null;
@@ -291,31 +298,40 @@ async function resolveMintlify(
 
   try {
     const fetched = await ctx.forge.fetchFile(ref, configPath);
+    // The config exists, so even "not found" is a failure here.
+    if (!fetched.ok) return configDownloadFailure(configPath, fetched.message);
     let sitemap: Sitemap | null = null;
     let iconLibrary: MintlifyIconLibrary = "fontawesome";
-    if (fetched.ok) {
-      const config = parseMintlifyConfig(fetched.content);
-      if (config !== null) {
-        iconLibrary = config.iconLibrary;
-        const nav = navToSitemap(config.navigation, {
-          orgSlug: ctx.orgSlug,
-          projectSlug: ctx.projectSlug,
-        });
-        if (nav.length > 0) sitemap = nav;
-      }
+    const config = parseMintlifyConfig(fetched.content);
+    if (config !== null) {
+      iconLibrary = config.iconLibrary;
+      const nav = navToSitemap(config.navigation, {
+        orgSlug: ctx.orgSlug,
+        projectSlug: ctx.projectSlug,
+      });
+      if (nav.length > 0) sitemap = nav;
     }
-    return { subpath: effectiveSubpath, sitemap, iconLibrary };
+    return { ok: true, value: { subpath: effectiveSubpath, sitemap, iconLibrary } };
   } finally {
     if (urls.length) await purgeOrDefer(ctx, urls);
   }
 }
 
-async function findConfigByFetch(ctx: ModeBase, ref: string): Promise<string | null> {
+async function findConfigByFetch(ctx: ModeBase, ref: string): Promise<GitHubResult<string | null>> {
   for (const path of configPathsFor(ctx.subpath)) {
     const fetched = await ctx.forge.fetchFile(ref, path);
-    if (fetched.ok) return path;
+    if (fetched.ok) return { ok: true, value: path };
+    if (fetched.reason !== "not_found") return configDownloadFailure(path, fetched.message);
   }
-  return null;
+  return { ok: true, value: null };
+}
+
+function configDownloadFailure(path: string, message: string): GitHubResult<never> {
+  return {
+    ok: false,
+    reason: "unexpected",
+    message: `Could not fetch ${path} from the source repo: ${message}`,
+  };
 }
 
 // Validates each changed/known doco_sitemap.yaml and records or clears a
@@ -357,14 +373,16 @@ async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanRes
 
   // Detect Mintlify for this sync (probes the persisted docs subpath). Mintlify
   // takes its sidebar from the config nav; a docolin repo uses the cascade.
-  const mintlify = await resolveMintlify(ctx, resolvedSha, null);
+  const detected = await resolveMintlify(ctx, resolvedSha, null);
+  if (!detected.ok) return { kind: "terminal", outcome: forgeFailure(detected) };
+  const mintlify = detected.value;
   const ctx2: ModeBase = { ...ctx, subpath: mintlify?.subpath ?? ctx.subpath };
   const allowMdx = mintlify !== null;
   const configPaths = mintlify !== null ? new Set(configPathsFor(ctx2.subpath)) : new Set<string>();
 
-  const toProcess: string[] = [];
+  const toProcess = new Set<string>();
   const toRename: { oldPath: string; newPath: string; alsoModified: boolean }[] = [];
-  const toDelete: string[] = [];
+  const toDelete = new Set<string>();
   // docolin only: changed doco_sitemap.yaml files (path -> removed?).
   const changedSitemaps = new Map<string, boolean>();
   // Mintlify only: whether the config (and so the whole nav sidebar) changed.
@@ -407,7 +425,7 @@ async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanRes
         f.previousFilename !== undefined &&
         isDocoFile(f.previousFilename, ctx2.subpath, allowMdx)
       ) {
-        toDelete.push(f.previousFilename);
+        toDelete.add(f.previousFilename);
       }
       // A sitemap file renamed to a non-sitemap name: its directory lost its
       // sitemap, so that subtree must fall back to a parent.
@@ -422,7 +440,7 @@ async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanRes
       continue;
     }
     if (f.status === "added" || f.status === "modified" || f.status === "changed") {
-      toProcess.push(f.filename);
+      toProcess.add(f.filename);
     } else if (f.status === "renamed") {
       // Renames inside the eligible scope: update pathInSource. If content
       // also changed in the same commit, we process the new path too.
@@ -432,10 +450,10 @@ async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanRes
           newPath: f.filename,
           alsoModified: true,
         });
-        toProcess.push(f.filename);
+        toProcess.add(f.filename);
       }
     } else if (f.status === "removed") {
-      toDelete.push(f.filename);
+      toDelete.add(f.filename);
     }
     // `copied` and `unchanged` are ignored: copied = treated as an add
     // (unlikely from GitHub anyway), unchanged = nothing to do.
@@ -444,12 +462,11 @@ async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanRes
   // Fold in errored files that the compare didn't already cover. Eligible
   // files get re-processed; ineligible ones (subpath changed, etc.) get
   // their stale error row cleared.
-  const toProcessSet = new Set(toProcess);
-  const toDeleteSet = new Set(toDelete);
+  const erroredPaths: string[] = [];
   for (const { filePath } of erroredRows) {
-    if (toProcessSet.has(filePath) || toDeleteSet.has(filePath)) continue;
+    if (toProcess.has(filePath) || toDelete.has(filePath)) continue;
     if (isDocoFile(filePath, ctx2.subpath, allowMdx)) {
-      toProcess.push(filePath);
+      erroredPaths.push(filePath);
     } else if (mintlify === null && isDocoSitemapFile(filePath, ctx2.subpath)) {
       // Re-validate a previously-broken sitemap file even when this compare
       // didn't touch it, so a fix pushed in an unrelated commit clears the error.
@@ -459,10 +476,22 @@ async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanRes
     }
   }
 
-  // Now that errored files are folded in, check if there's actually anything to
+  const leftovers = await findLeftovers({
+    forge: ctx2.forge,
+    gitSourceId: ctx2.gitSourceId,
+    targetSha: resolvedSha,
+    erroredPaths,
+    isDoco: (path) => isDocoFile(path, ctx2.subpath, allowMdx),
+  });
+  if (!leftovers.ok) return { kind: "terminal", outcome: forgeFailure(leftovers) };
+  for (const path of leftovers.value.toProcess) toProcess.add(path);
+  for (const path of leftovers.value.toDelete) toDelete.add(path);
+  for (const path of leftovers.value.resolvedErrors) await clearFileError(ctx2.projectId, path);
+
+  // Now that the leftovers are folded in, check if there's actually anything to
   // do. When nothing changed (no docos, no sitemap source), the sync is over.
   const hasSitemapWork = mintlify !== null ? configChanged : changedSitemaps.size > 0;
-  if (toProcess.length === 0 && toRename.length === 0 && toDelete.length === 0 && !hasSitemapWork) {
+  if (toProcess.size === 0 && toRename.length === 0 && toDelete.size === 0 && !hasSitemapWork) {
     return { kind: "terminal", outcome: { status: "synced", commit: null } };
   }
 
@@ -477,7 +506,13 @@ async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanRes
   try {
     for (const rn of toRename) {
       const result = await processFileRename(rn.oldPath, rn.newPath, ctx2.gitSourceId);
-      if (result.status === "renamed") movedPaths.push(rn.oldPath, rn.newPath);
+      if (result.status === "renamed") {
+        movedPaths.push(rn.oldPath, rn.newPath);
+      } else {
+        // The new path already has a doco, which gets the content. The old one stays
+        // behind as deleted.
+        toDelete.add(rn.oldPath);
+      }
     }
   } finally {
     await purgeChangedDocos(ctx2, movedPaths);
@@ -494,11 +529,12 @@ async function planIncrementalSync(ctx: ModeBase, base: string): Promise<PlanRes
       baseSha: base,
       versionTag,
       mintlify,
-      pending: toProcess,
-      deletes: toDelete,
+      pending: [...toProcess],
+      // A path that one file left can be taken by another in the same push.
+      deletes: [...toDelete].filter((path) => !toProcess.has(path)),
       renameOlds: toRename.map((r) => r.oldPath),
       renamedCount,
-      processedSeed: toProcess,
+      processedSeed: [...toProcess],
       changedSitemaps: [...changedSitemaps.entries()].map(([path, removed]) => ({ path, removed })),
       configChanged,
     },
@@ -645,9 +681,10 @@ export async function finalizePlan(
     const deletion = await processFileDelete(path, ctx2.gitSourceId);
     if (deletion.status === "deleted") {
       counts.deleted += 1;
-      await clearFileError(ctx2.projectId, path);
       changedPaths.push(path);
     }
+    // A file with an error may never have become a doco.
+    await clearFileError(ctx2.projectId, path);
   }
 
   // Initial / forced reconciliation sweep: any live doco whose source file is no
