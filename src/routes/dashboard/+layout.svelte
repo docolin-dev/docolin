@@ -7,6 +7,7 @@
   import { refreshSession, session } from "$lib/client/session.svelte";
   import { readSessionHintCookie, shouldDashboardForceVerifySession } from "$lib/session-hint";
   import { localizeHref } from "$paraglide/runtime";
+  import BookOpen from "@lucide/svelte/icons/book-open";
   import Building2 from "@lucide/svelte/icons/building-2";
   import Plug from "@lucide/svelte/icons/plug";
 
@@ -94,6 +95,10 @@
             <a href={localizeHref("/dashboard/mcp")} class={mcpActive ? activeClass : idleClass}>
               <Plug class="size-4" />
               <span>{m.dashboard_nav_mcp()}</span>
+            </a>
+            <a href={localizeHref("/docolin/docolin")} class={idleClass}>
+              <BookOpen class="size-4" />
+              <span>{m.dashboard_nav_docs()}</span>
             </a>
           </nav>
         </aside>

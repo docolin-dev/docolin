@@ -109,6 +109,7 @@
     if (reason === "invalid_url") return m.dashboard_new_project_error_invalid_url();
     if (reason === "not_found") return m.dashboard_new_project_error_repo_not_found();
     if (reason === "rate_limited") return m.dashboard_new_project_error_rate_limited();
+    if (reason === "blocked") return m.dashboard_new_project_error_blocked();
     if (reason === "private") return m.dashboard_new_project_error_private();
     return m.dashboard_new_project_error_network();
   }
@@ -128,6 +129,7 @@
     if (error === "invalid_url") return m.dashboard_new_project_error_invalid_url();
     if (error === "not_found") return m.dashboard_new_project_error_repo_not_found();
     if (error === "rate_limited") return m.dashboard_new_project_error_rate_limited();
+    if (error === "blocked") return m.dashboard_new_project_error_blocked();
     if (error === "private") return m.dashboard_new_project_error_private();
     if (error === "network") return m.dashboard_new_project_error_network();
     if (error === "provision_failed") return m.dashboard_new_project_error_provision_failed();

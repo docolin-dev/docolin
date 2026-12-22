@@ -38,10 +38,31 @@ function makeCard(): HTMLElement {
   return card;
 }
 
+/** Index of the line box at `clientY`, or 0 when none contains it. */
+export function lineIndexAt(
+  lines: Iterable<Pick<DOMRect, "top" | "bottom">>,
+  clientY: number,
+): number {
+  const index = [...lines].findIndex(({ top, bottom }) => clientY >= top && clientY <= bottom);
+  return Math.max(index, 0);
+}
+
 // Keeps the card pinned to its trigger (flips/shifts on collision, follows scroll).
-function anchor(trigger: HTMLElement, card: HTMLElement, placement: Placement): () => void {
-  return autoUpdate(trigger, card, () => {
-    void computePosition(trigger, card, {
+// A link that wraps has one box per line, and the box around all of them spans the
+// text column, so centering on that would put the card far from the link.
+function anchor(
+  trigger: HTMLElement,
+  card: HTMLElement,
+  placement: Placement,
+  lineIndex: number,
+): () => void {
+  const line = {
+    contextElement: trigger,
+    getBoundingClientRect: () =>
+      trigger.getClientRects().item(lineIndex) ?? trigger.getBoundingClientRect(),
+  };
+  return autoUpdate(line, card, () => {
+    void computePosition(line, card, {
       strategy: "fixed",
       placement,
       middleware: [offset(8), flip({ padding: 8 }), shift({ padding: 8 })],
@@ -74,7 +95,7 @@ interface Stack {
   layers: Layer[];
   closeFrom: (index: number) => void;
   depthOf: (element: Element) => number;
-  openAt: (parentIndex: number, trigger: HTMLElement) => Promise<void>;
+  openAt: (parentIndex: number, trigger: HTMLElement, lineIndex?: number) => Promise<void>;
 }
 
 // A stack of cards: layer 0 is opened from a marker in the page, layer N+1 from a
@@ -102,7 +123,7 @@ function createStack(sources: HovercardSource[]): Stack {
     return -1;
   }
 
-  async function openAt(parentIndex: number, trigger: HTMLElement): Promise<void> {
+  async function openAt(parentIndex: number, trigger: HTMLElement, lineIndex = 0): Promise<void> {
     const source = sourceFrom(trigger, sources);
     if (source === undefined) return;
     if (layers.at(parentIndex + 1)?.trigger === trigger) return; // already open from here
@@ -112,7 +133,7 @@ function createStack(sources: HovercardSource[]): Stack {
     if (content === null || layers.length !== parentIndex + 1) return;
     const card = makeCard();
     card.append(content);
-    const stop = anchor(trigger, card, source.placement ?? "top");
+    const stop = anchor(trigger, card, source.placement ?? "top", lineIndex);
     layers.push({ trigger, card, stop });
     if (source.trigger === "click") trigger.setAttribute("aria-expanded", "true");
     source.onShown?.(card);
@@ -142,7 +163,8 @@ function setupHover(sources: HovercardSource[]): () => void {
       const parentIndex = depthOf(trigger); // -1 = body, else the card it lives in
       if (layers.at(parentIndex + 1)?.trigger === trigger) return; // already showing
       window.clearTimeout(showTimer);
-      showTimer = window.setTimeout(() => void openAt(parentIndex, trigger), SHOW_DELAY);
+      const lineIndex = lineIndexAt(trigger.getClientRects(), event.clientY);
+      showTimer = window.setTimeout(() => void openAt(parentIndex, trigger, lineIndex), SHOW_DELAY);
       return;
     }
     const depth = depthOf(event.target);
