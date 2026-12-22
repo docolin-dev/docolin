@@ -758,8 +758,7 @@ async function processFiles(
   try {
     for (const path of toProcess) {
       const result = await processFile(path, fileCtx);
-      const published = await applyFileResult(ctx.projectId, path, result, counts);
-      if (published) changedPaths.push(path);
+      await applyFileResult(ctx.projectId, path, result, counts, changedPaths);
     }
   } finally {
     // These pages are live now, and a sync that gives up never reaches the purge in
@@ -784,7 +783,8 @@ async function applyFileResult(
   filePath: string,
   result: ProcessFileResult,
   counts: SyncRunCounts,
-): Promise<boolean> {
+  changedPaths: string[],
+): Promise<void> {
   if (result.status === "errored") {
     // The file passed validation at this same commit, so this is almost always a failed
     // download. Throwing makes the drain retry the step. Moving on would save the sync as
@@ -798,18 +798,14 @@ async function applyFileResult(
     );
     throw Error(result.errorMessage);
   }
-  if (result.status === "skipped") {
-    // An opted-out README: not an error, so any stale one clears. When the skip
-    // tombstoned a previously-synced doco, the rendered page changed (deletion
-    // banner), so count it and let the caller purge its URL.
-    if (result.tombstoned) counts.deleted += 1;
-    await clearFileError(projectId, filePath);
-    return result.tombstoned;
-  }
+  // An opted-out README is skipped. That only changes its page (deletion banner) if it
+  // was a doco before.
+  if (result.status !== "skipped" || result.tombstoned) changedPaths.push(filePath);
+  if (result.status === "skipped" && result.tombstoned) counts.deleted += 1;
   if (result.status === "created") counts.created += 1;
   if (result.status === "updated") counts.updated += 1;
+  // Last, because it can fail, and the page has already changed by now.
   await clearFileError(projectId, filePath);
-  return true;
 }
 
 // ---------- sitemap subtree re-resolution ----------
