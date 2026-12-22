@@ -18,7 +18,10 @@ export type RepoCheckResult =
       defaultBranch: string;
       canonicalUrl: string;
     }
-  | { ok: false; reason: "invalid_url" | "not_found" | "rate_limited" | "private" | "network" };
+  | {
+      ok: false;
+      reason: "invalid_url" | "not_found" | "rate_limited" | "blocked" | "private" | "network";
+    };
 
 interface RepoProbe {
   private?: boolean;
@@ -28,13 +31,16 @@ interface RepoProbe {
 async function probe(
   apiUrl: string,
   headers: Record<string, string>,
+  // GitHub answers 403 for rate limits, Codeberg when it refuses docolin itself.
+  forbiddenReason: "rate_limited" | "blocked",
 ): Promise<RepoProbe | Extract<RepoCheckResult, { ok: false }>> {
   // try-catch: live network call; a transient failure must surface as the
   // retryable "network" reason, not a crash.
   try {
     const res = await fetch(apiUrl, { headers });
     if (res.status === 404) return { ok: false, reason: "not_found" };
-    if (res.status === 403 || res.status === 429) return { ok: false, reason: "rate_limited" };
+    if (res.status === 403) return { ok: false, reason: forbiddenReason };
+    if (res.status === 429) return { ok: false, reason: "rate_limited" };
     if (!res.ok) return { ok: false, reason: "network" };
     return (await res.json()) as RepoProbe;
   } catch {
@@ -53,6 +59,7 @@ export async function verifyForgeRepo(repoUrl: string): Promise<RepoCheckResult>
     const data = await probe(
       `https://api.github.com/repos/${encodeURIComponent(github.owner)}/${encodeURIComponent(github.repo)}`,
       headers,
+      "rate_limited",
     );
     if ("ok" in data) return data;
     if (data.private === true) return { ok: false, reason: "private" };
@@ -73,6 +80,7 @@ export async function verifyForgeRepo(repoUrl: string): Promise<RepoCheckResult>
     const data = await probe(
       `https://codeberg.org/api/v1/repos/${encodeURIComponent(codeberg.owner)}/${encodeURIComponent(codeberg.repo)}`,
       headers,
+      "blocked",
     );
     if ("ok" in data) return data;
     if (data.private === true) return { ok: false, reason: "private" };

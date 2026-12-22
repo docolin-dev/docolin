@@ -1158,7 +1158,10 @@
       </aside>
 
       {#if doco.prevNav !== null || doco.nextNav !== null}
-        <footer data-prefetch-scope="pager" class="mt-8 grid gap-4 text-sm md:grid-cols-2">
+        <footer
+          data-prefetch-scope="pager"
+          class="mt-8 grid grid-cols-1 gap-4 text-sm md:grid-cols-2"
+        >
           {#if doco.prevNav}
             <a
               data-reader-action="page_prev"
@@ -1194,7 +1197,7 @@
                 : doco.nextNav.href}
               class="group border-foreground/15 hover:border-primary hover:text-foreground flex items-center justify-between gap-3 border p-4 transition-all hover:translate-x-1 md:justify-end md:text-right"
             >
-              <span class="flex min-w-0 flex-1 flex-col items-start md:items-end">
+              <span class="flex min-w-0 flex-1 flex-col">
                 {#if doco.nextNav.kind === "resolved"}
                   <span class="text-foreground truncate font-medium">{doco.nextNav.title}</span>
                   <span class="text-muted-foreground truncate font-mono text-xs">

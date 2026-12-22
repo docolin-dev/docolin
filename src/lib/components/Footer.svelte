@@ -69,6 +69,9 @@
         <a href={localizeHref("/about")} class="hover:text-foreground transition-colors"
           >{m.home_footer_about()}</a
         >
+        <a href={localizeHref("/docolin/docolin")} class="hover:text-foreground transition-colors"
+          >{m.home_footer_docs()}</a
+        >
         <a href={localizeHref("/stats")} class="hover:text-foreground transition-colors"
           >{m.stats_title()}</a
         >

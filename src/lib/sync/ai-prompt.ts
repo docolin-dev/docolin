@@ -63,7 +63,7 @@ const CONTEXT_BLOCK = `Context: docolin syncs Markdown docs from a git repo. Eac
 - \`docolin.kind\` (2 to 5 lowercase kebab-case segments; first segment must be one of: os, hardware, software, data, network, security, cloud, devops, programming, tools, blog)
 - \`docolin.type\` (one of \`tutorial\`, \`how-to\`, \`reference\`, \`explanation\`)
 
-Reference: https://docolin.com/docolin/docolin/frontmatter-format`;
+Reference: https://docolin.com/docolin/docolin/authoring/frontmatter`;
 
 export function buildPerFilePrompt(error: PromptError, locale: string): string {
   return (

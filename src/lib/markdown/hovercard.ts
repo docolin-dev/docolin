@@ -38,10 +38,35 @@ function makeCard(): HTMLElement {
   return card;
 }
 
+/** Index of the line box nearest to `clientY`, or 0 when there are none. */
+export function lineIndexAt(
+  lines: Iterable<Pick<DOMRect, "top" | "bottom">>,
+  clientY: number,
+): number {
+  // Nearest, because the pointer can enter a link just outside its line box: `clientY`
+  // is rounded, and inline code has padding that sticks out.
+  const distances = [...lines].map(({ top, bottom }) =>
+    Math.max(top - clientY, clientY - bottom, 0),
+  );
+  return Math.max(distances.indexOf(Math.min(...distances)), 0);
+}
+
 // Keeps the card pinned to its trigger (flips/shifts on collision, follows scroll).
-function anchor(trigger: HTMLElement, card: HTMLElement, placement: Placement): () => void {
-  return autoUpdate(trigger, card, () => {
-    void computePosition(trigger, card, {
+// A link that wraps has one box per line, and the box around all of them spans the
+// text column, so centering on that would put the card far from the link.
+function anchor(
+  trigger: HTMLElement,
+  card: HTMLElement,
+  placement: Placement,
+  lineIndex: number,
+): () => void {
+  const line = {
+    contextElement: trigger,
+    getBoundingClientRect: () =>
+      trigger.getClientRects().item(lineIndex) ?? trigger.getBoundingClientRect(),
+  };
+  return autoUpdate(line, card, () => {
+    void computePosition(line, card, {
       strategy: "fixed",
       placement,
       middleware: [offset(8), flip({ padding: 8 }), shift({ padding: 8 })],
@@ -67,14 +92,23 @@ function sourceFrom(element: HTMLElement, sources: HovercardSource[]): Hovercard
 interface Layer {
   trigger: HTMLElement;
   card: HTMLElement;
+  placement: Placement;
+  lineIndex: number;
   stop: () => void;
+}
+
+function moveToLine(layer: Layer, lineIndex: number): void {
+  if (layer.lineIndex === lineIndex) return;
+  layer.stop();
+  layer.lineIndex = lineIndex;
+  layer.stop = anchor(layer.trigger, layer.card, layer.placement, lineIndex);
 }
 
 interface Stack {
   layers: Layer[];
   closeFrom: (index: number) => void;
   depthOf: (element: Element) => number;
-  openAt: (parentIndex: number, trigger: HTMLElement) => Promise<void>;
+  openAt: (parentIndex: number, trigger: HTMLElement, lineIndex?: number) => Promise<void>;
 }
 
 // A stack of cards: layer 0 is opened from a marker in the page, layer N+1 from a
@@ -102,7 +136,7 @@ function createStack(sources: HovercardSource[]): Stack {
     return -1;
   }
 
-  async function openAt(parentIndex: number, trigger: HTMLElement): Promise<void> {
+  async function openAt(parentIndex: number, trigger: HTMLElement, lineIndex = 0): Promise<void> {
     const source = sourceFrom(trigger, sources);
     if (source === undefined) return;
     if (layers.at(parentIndex + 1)?.trigger === trigger) return; // already open from here
@@ -112,8 +146,9 @@ function createStack(sources: HovercardSource[]): Stack {
     if (content === null || layers.length !== parentIndex + 1) return;
     const card = makeCard();
     card.append(content);
-    const stop = anchor(trigger, card, source.placement ?? "top");
-    layers.push({ trigger, card, stop });
+    const placement = source.placement ?? "top";
+    const stop = anchor(trigger, card, placement, lineIndex);
+    layers.push({ trigger, card, placement, lineIndex, stop });
     if (source.trigger === "click") trigger.setAttribute("aria-expanded", "true");
     source.onShown?.(card);
   }
@@ -126,6 +161,7 @@ function setupHover(sources: HovercardSource[]): () => void {
   const { layers, closeFrom, depthOf, openAt } = createStack(sources);
   let showTimer = 0;
   let hideTimer = 0;
+  let hovered: { trigger: HTMLElement; lineIndex: number } | undefined;
 
   function scheduleHide(): void {
     window.clearTimeout(hideTimer);
@@ -139,10 +175,24 @@ function setupHover(sources: HovercardSource[]): () => void {
     const trigger = triggerFrom(event.target, sources);
     if (trigger !== null) {
       window.clearTimeout(hideTimer);
-      const parentIndex = depthOf(trigger); // -1 = body, else the card it lives in
-      if (layers.at(parentIndex + 1)?.trigger === trigger) return; // already showing
       window.clearTimeout(showTimer);
-      showTimer = window.setTimeout(() => void openAt(parentIndex, trigger), SHOW_DELAY);
+      const parentIndex = depthOf(trigger); // -1 = body, else the card it lives in
+      const lineIndex = lineIndexAt(trigger.getClientRects(), event.clientY);
+      hovered = { trigger, lineIndex };
+      const openLayer = layers.at(parentIndex + 1);
+      if (openLayer?.trigger === trigger) {
+        moveToLine(openLayer, lineIndex);
+        return;
+      }
+      showTimer = window.setTimeout(() => {
+        void openAt(parentIndex, trigger, lineIndex).then(() => {
+          // The pointer may have changed lines while the preview was loading.
+          const layer = layers.at(parentIndex + 1);
+          if (layer !== undefined && layer.trigger === hovered?.trigger) {
+            moveToLine(layer, hovered.lineIndex);
+          }
+        });
+      }, SHOW_DELAY);
       return;
     }
     const depth = depthOf(event.target);
