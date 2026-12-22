@@ -45,6 +45,10 @@ export const docos = pgTable(
     // same path in a later commit (un-delete).
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    // When the doco's content, path or deletion last changed, nothing else. If that
+    // was after the source's last finished sync, the next sync checks the doco again
+    // (see sync/leftovers.ts). Set both times with the database's clock, because
+    // different servers write them.
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [

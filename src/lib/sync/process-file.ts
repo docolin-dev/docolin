@@ -1,4 +1,5 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, notExists, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { R2Bucket } from "@cloudflare/workers-types";
 import { db } from "$lib/server/db";
 import { docos, versions } from "$lib/server/db/schema";
@@ -271,18 +272,31 @@ export async function processFile(
 
 // Per-file rename: doco identity follows the file path. Only updates the
 // `path_in_source` pointer; if content also changed in the same commit, the
-// orchestrator calls processFile separately to insert a new version row.
+// orchestrator calls processFile separately to insert a new version row. Nothing moves
+// if the new path already has a doco, even a deleted one: each path has only one.
 export async function processFileRename(
   oldPath: string,
   newPath: string,
   gitSourceId: string,
-): Promise<{ status: "renamed" | "not_found" }> {
+): Promise<{ status: "renamed" | "not_moved" }> {
+  const target = alias(docos, "target");
   const result = await db
     .update(docos)
-    .set({ pathInSource: newPath, updatedAt: new Date() })
-    .where(and(eq(docos.gitSourceId, gitSourceId), eq(docos.pathInSource, oldPath)))
+    .set({ pathInSource: newPath, updatedAt: sql`clock_timestamp()` })
+    .where(
+      and(
+        eq(docos.gitSourceId, gitSourceId),
+        eq(docos.pathInSource, oldPath),
+        notExists(
+          db
+            .select({ id: target.id })
+            .from(target)
+            .where(and(eq(target.gitSourceId, gitSourceId), eq(target.pathInSource, newPath))),
+        ),
+      ),
+    )
     .returning({ id: docos.id });
-  return { status: result.length === 0 ? "not_found" : "renamed" };
+  return { status: result.length === 0 ? "not_moved" : "renamed" };
 }
 
 // Per-file deletion: mark the doco as deleted. Version rows stay; the renderer
@@ -293,7 +307,7 @@ export async function processFileDelete(
 ): Promise<{ status: "deleted" | "not_found" }> {
   const result = await db
     .update(docos)
-    .set({ deletedAt: new Date(), updatedAt: new Date() })
+    .set({ deletedAt: new Date(), updatedAt: sql`clock_timestamp()` })
     .where(and(eq(docos.gitSourceId, gitSourceId), eq(docos.pathInSource, filePath)))
     .returning({ id: docos.id });
   return { status: result.length === 0 ? "not_found" : "deleted" };
@@ -348,7 +362,7 @@ async function createDocoAndFirstVersion(
 
     await tx
       .update(docos)
-      .set({ latestPublishedVersionId: versionId, updatedAt: new Date() })
+      .set({ latestPublishedVersionId: versionId, updatedAt: sql`clock_timestamp()` })
       .where(eq(docos.id, docoRow.id));
 
     await markLatestVersion(tx, docoRow.id, versionId);
@@ -415,7 +429,7 @@ async function addVersionToExistingDoco(
       .set({
         latestPublishedVersionId: versionId,
         deletedAt: null, // un-delete if the file reappeared
-        updatedAt: new Date(),
+        updatedAt: sql`clock_timestamp()`,
       })
       .where(eq(docos.id, docoId));
 

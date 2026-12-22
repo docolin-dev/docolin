@@ -351,7 +351,7 @@ export async function createDiscussion(args: {
   return db.transaction(async (tx) => {
     const seqRows = await tx
       .update(docos)
-      .set({ discussionSeq: sql`${docos.discussionSeq} + 1`, updatedAt: new Date() })
+      .set({ discussionSeq: sql`${docos.discussionSeq} + 1` })
       .where(eq(docos.id, args.docoId))
       .returning({ number: docos.discussionSeq });
     const number = seqRows[0].number;

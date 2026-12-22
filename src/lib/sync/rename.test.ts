@@ -41,7 +41,12 @@ for (const failure of ["validation", "processing"]) {
     const errors: string[] = [];
     let moved = false;
     const db = {
-      select: () => ({ from: () => ({ where: () => errors.map((filePath) => ({ filePath })) }) }),
+      select: () => ({
+        from: () => ({
+          where: () => errors.map((filePath) => ({ filePath })),
+          innerJoin: () => ({ where: () => [] }),
+        }),
+      }),
       update: () => ({
         set: (values: { pathInSource?: string }) => ({
           where: () => ({
@@ -109,7 +114,7 @@ test("a large rename purge cannot spend the release tag lookup budget", async ()
     forge: {
       fetchCompare: () =>
         Promise.resolve({ ok: true, value: { files, resolvedSha: "head", truncated: false } }),
-      fetchFile: () => Promise.resolve({ ok: false }),
+      fetchFile: () => Promise.resolve({ ok: false, reason: "not_found" }),
       fetchTags: () =>
         Promise.resolve(
           --remaining >= 0
@@ -119,7 +124,9 @@ test("a large rename purge cannot spend the release tag lookup budget", async ()
     },
   } as unknown as ModeBase;
   const db = {
-    select: () => ({ from: () => ({ where: () => [] }) }),
+    select: () => ({
+      from: () => ({ where: () => [], innerJoin: () => ({ where: () => [] }) }),
+    }),
     update: () => ({ set: () => ({ where: () => ({ returning: () => [{ id: "b" }] }) }) }),
   } as unknown as Parameters<typeof runWithDb>[0];
   const flush = spyOn(purge, "purgeCacheUrls").mockImplementation((urls) => {

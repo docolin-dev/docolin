@@ -1,4 +1,4 @@
-import { and, count, eq, isNull } from "drizzle-orm";
+import { and, count, eq, isNull, sql } from "drizzle-orm";
 import { db } from "$lib/server/db";
 import {
   docos,
@@ -208,7 +208,7 @@ export async function deleteProject(projectId: string): Promise<void> {
       .where(eq(projects.id, projectId));
     await tx
       .update(docos)
-      .set({ deletedAt, updatedAt: deletedAt })
+      .set({ deletedAt, updatedAt: sql`clock_timestamp()` })
       .where(and(eq(docos.projectId, projectId), isNull(docos.deletedAt)));
   });
 }

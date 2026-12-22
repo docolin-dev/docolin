@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { db } from "$lib/server/db";
 import { gitSources, inboxMessages, orgs, projects, users } from "$lib/server/db/schema";
 import {
@@ -48,7 +48,7 @@ export async function recordSyncOutcome(
       .set({
         syncStatus: "idle",
         syncError: null,
-        lastSyncedAt: now,
+        lastSyncedAt: sql`clock_timestamp()`,
         ...(outcome.commit === null ? {} : { lastSyncedCommit: outcome.commit }),
         ...scheduleAfterSuccess(now),
         updatedAt: now,
