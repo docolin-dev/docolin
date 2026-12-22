@@ -12,6 +12,7 @@ const { createDiscussion } = await import("../../src/lib/server/discussions");
 const bucket = {} as Parameters<typeof drainSyncJob>[1];
 const TIMEOUT_MS = 30_000;
 const OFFLINE = { ok: false, reason: "network_error", message: "offline" };
+const NOT_FOUND = { ok: false, reason: "not_found", message: "404" };
 
 type Files = Record<string, string>;
 
@@ -29,6 +30,7 @@ class FakeRepo {
   isPublishing = false;
   /** How often the Mintlify config can be downloaded before that fails. */
   configDownloads = Infinity;
+  configFailure = OFFLINE;
   tree: "complete" | "incomplete" | "offline" = "complete";
   /** The commits whose file list was requested. */
   treeRequests: string[] = [];
@@ -77,10 +79,10 @@ class FakeRepo {
     fetchFile: (ref: string, path: string) => {
       if (this.isPublishing && this.failing.includes(path)) return Promise.resolve(OFFLINE);
       const files = this.commits.get(ref) ?? {};
-      if (!(path in files)) {
-        return Promise.resolve({ ok: false, reason: "not_found", message: "404" });
+      if (!(path in files)) return Promise.resolve(NOT_FOUND);
+      if (path.endsWith(".json") && --this.configDownloads < 0) {
+        return Promise.resolve(this.configFailure);
       }
-      if (path.endsWith(".json") && --this.configDownloads < 0) return Promise.resolve(OFFLINE);
       return Promise.resolve({ ok: true, content: files[path] });
     },
   };
@@ -421,17 +423,26 @@ test(
 );
 
 // The config is downloaded once to find it and once to read it.
-for (const configDownloads of [0, 1]) {
+for (const { configDownloads, configFailure } of [
+  { configDownloads: 0, configFailure: OFFLINE },
+  { configDownloads: 1, configFailure: OFFLINE },
+  { configDownloads: 1, configFailure: NOT_FOUND },
+]) {
   test(
-    `a Mintlify config that fails to download fails the sync (after ${String(configDownloads)} downloads)`,
+    `a Mintlify config that fails to download fails the sync (${configFailure.message} after ${String(configDownloads)} downloads)`,
     async () => {
       const config = { "docs/docs.json": "{}" };
       const before = { ...config, "docs/a.mdx": page("one"), "docs/b.md": page("one") };
       const after = { ...config, "docs/a.mdx": page("two"), "docs/b.md": page("two") };
-      await withSite(before, async ({ repo, push, pages }) => {
+      await withSite(before, async ({ repo, push, pages }, tx) => {
         repo.configDownloads = configDownloads;
+        repo.configFailure = configFailure;
         expect(await push("A", after)).toBe("error");
         expect(await pages()).toEqual({ "docs/a.mdx": "one", "docs/b.md": "one" });
+        const errors = await tx.select({ message: gitSources.syncError }).from(gitSources);
+        expect(errors).toContainEqual({
+          message: `Could not fetch docs/docs.json from the source repo: ${configFailure.message}`,
+        });
 
         repo.configDownloads = Infinity;
         expect(await push("B", after)).toBe("idle");

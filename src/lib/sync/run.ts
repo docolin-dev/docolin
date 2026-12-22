@@ -298,19 +298,18 @@ async function resolveMintlify(
 
   try {
     const fetched = await ctx.forge.fetchFile(ref, configPath);
-    if (!fetched.ok && fetched.reason !== "not_found") return fetched;
+    // The config exists, so even "not found" is a failure here.
+    if (!fetched.ok) return configDownloadFailure(configPath, fetched.message);
     let sitemap: Sitemap | null = null;
     let iconLibrary: MintlifyIconLibrary = "fontawesome";
-    if (fetched.ok) {
-      const config = parseMintlifyConfig(fetched.content);
-      if (config !== null) {
-        iconLibrary = config.iconLibrary;
-        const nav = navToSitemap(config.navigation, {
-          orgSlug: ctx.orgSlug,
-          projectSlug: ctx.projectSlug,
-        });
-        if (nav.length > 0) sitemap = nav;
-      }
+    const config = parseMintlifyConfig(fetched.content);
+    if (config !== null) {
+      iconLibrary = config.iconLibrary;
+      const nav = navToSitemap(config.navigation, {
+        orgSlug: ctx.orgSlug,
+        projectSlug: ctx.projectSlug,
+      });
+      if (nav.length > 0) sitemap = nav;
     }
     return { ok: true, value: { subpath: effectiveSubpath, sitemap, iconLibrary } };
   } finally {
@@ -322,9 +321,17 @@ async function findConfigByFetch(ctx: ModeBase, ref: string): Promise<GitHubResu
   for (const path of configPathsFor(ctx.subpath)) {
     const fetched = await ctx.forge.fetchFile(ref, path);
     if (fetched.ok) return { ok: true, value: path };
-    if (fetched.reason !== "not_found") return fetched;
+    if (fetched.reason !== "not_found") return configDownloadFailure(path, fetched.message);
   }
   return { ok: true, value: null };
+}
+
+function configDownloadFailure(path: string, message: string): GitHubResult<never> {
+  return {
+    ok: false,
+    reason: "unexpected",
+    message: `Could not fetch ${path} from the source repo: ${message}`,
+  };
 }
 
 // Validates each changed/known doco_sitemap.yaml and records or clears a
