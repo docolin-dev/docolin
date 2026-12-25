@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10240 900">
+<!-- Drawn once for day and night: the address with #night shows the colours of the night. -->
+<style>path{fill:var(--c);stroke:var(--c);stroke-width:2;stroke-linejoin:round}.u{stroke:none;fill-rule:evenodd}.a{--c:#eeeff2}.b{--c:#f2f2f4}.c{--c:#e2e5e9}.d{--c:#e2e7ea}.e{--c:#fafafb}.f{--c:#ebebef}.g{--c:#fefefe}.h{--c:#eff0f2}.i{--c:#e7e8ec}.j{--c:#e5e7e9}.k{--c:#eeeff1}.l{--c:#fafcfd}.m{--c:#e0e7ee}.n{--c:#eff0f2}.o{--c:#f5f8fb}.p{--c:#eaecef}.q{--c:#e9ebef}.r{--c:#f7f6f9}.s{--c:#fafcfc}.t{--c:#f1f1f3}.u{--c:#f7f8f8}.v{--c:#e0e5ea}.w{--c:#e8eaed}.x{--c:#f3f6f8}.y{--c:#e9ecef}.z{--c:#f7f7f9}.aa{--c:#e4e7eb}.ab{--c:#f7f7f9}.ac{--c:#e4e5e8}.ad{--c:#f4f7fb}#night:target .a{--c:#4a5b7a}#night:target .b{--c:#405271}#night:target .c{--c:#415171}#night:target .d{--c:#4b5d7b}#night:target .e{--c:#5e7392}#night:target .f{--c:#435573}#night:target .g{--c:#5f7493}#night:target .h{--c:#465677}#night:target .i{--c:#3f5171}#night:target .j{--c:#3d4e6a}#night:target .k{--c:#4c5f7f}#night:target .l{--c:#617593}#night:target .m{--c:#3f5473}#night:target .n{--c:#536482}#night:target .o{--c:#637595}#night:target .p{--c:#4a5b79}#night:target .q{--c:#465877}#night:target .r{--c:#566788}#night:target .s{--c:#5d6d8e}#night:target .t{--c:#4d5e7e}#night:target .u{--c:#586d8c}#night:target .v{--c:#3c4f6e}#night:target .w{--c:#425473}#night:target .x{--c:#526685}#night:target .y{--c:#4d5e7c}#night:target .z{--c:#5d7291}#night:target .aa{--c:#405473}#night:target .ab{--c:#526283}#night:target .ac{--c:#384865}#night:target .ad{--c:#536483}</style>
+<g id="night">
+<path class="a u" d="M8137 461l560-8 975-16 499-10-155-58-88-50-160 24-165-148-331-48-286 151-287-6-214 92zM4851 548l606 4 341 3 438 2-303-93-128 14-88-86-187-32-187 99-121-22-102 55zM2878 797l810 0 510 2-323-83-111-64-190 89-113-36-116 18-144-53-148 87zM227 366l383 17 421-4 676 3 208-1 525-5 207 0 555 2-279-45-230 1-183-95-164 36-178-129-221-4-74-66-195-20-189 115-125-15-251 149-331-54z"/>
+<path class="b" d="M220 367l562-117 30 72z"/>
+<path class="c" d="M220 367l592-45-202 62z"/>
+<path class="d" d="M812 322l219 58-421 4z"/>
+<path class="e" d="M782 250l330 54-81 76-219-58zM1112 304l251-149 169 73 61 29-562 123z"/>
+<path class="f" d="M1363 155l126 15 189-115-146 173z"/>
+<path class="g" d="M1678 55l201 102-286 100-61-29z"/>
+<path class="a" d="M1678 55l195 20 74 66-68 16z"/>
+<path class="g" d="M1879 157l68-16 222 4 177 129-82 32-239-8z"/>
+<path class="h" d="M1879 157l146 141-110 84-208 1-114-126z"/>
+<path class="i" d="M1593 257l114 126-676-3z"/>
+<path class="j" d="M2025 298l239 8 176 71-525 5z"/>
+<path class="k" d="M2346 274l164-36-70 139-176-71z"/>
+<path class="e" d="M2510 238l183 95-46 44-207 0z"/>
+<path class="l" d="M2693 333l231-1 290 47-313-18-254 16z"/>
+<path class="m" d="M2647 377l254-16 313 18z"/>
+<path class="n" d="M2870 798l182-42 149-87 129 111z"/>
+<path class="o" d="M3201 669l144 54-15 57z"/>
+<path class="l" d="M3345 723l116-19 113 36-244 40z"/>
+<path class="p" d="M2870 798l460-18 244-40 106 44 8 14z"/>
+<path class="n" d="M3574 740l190-89-84 133z"/>
+<path class="l" d="M3764 651l111 64-195 69z"/>
+<path class="q" d="M3875 715l330 85-517-2-8-14z"/>
+<path class="r" d="M4843 549l277-58 102-55-3 98z"/>
+<path class="s" d="M5222 436l121 22-90 56-34 20z"/>
+<path class="t" d="M5343 458l187-99 72 86-146 96-203-27z"/>
+<path class="u" d="M5530 359l187 32-115 54z"/>
+<path class="g" d="M5717 391l88 87-349 63 146-96z"/>
+<path class="v" d="M4843 549l376-15 34-20 203 27 1 12z"/>
+<path class="w" d="M5456 541l349-63 63 32-70 46-341-3z"/>
+<path class="x" d="M5805 478l128-15-65 47z"/>
+<path class="e" d="M5933 463l309 95-374-48z"/>
+<path class="y" d="M5868 510l374 48-444-2z"/>
+<path class="z" d="M8128 462l356-79 215-92 286 6-47 16-264 98z"/>
+<path class="aa" d="M8128 462l546-51 23 43z"/>
+<path class="f" d="M8674 411l264-98 282 71 160-49-18 108-665 11z"/>
+<path class="ab" d="M8985 297l287-151 108 189-160 49-282-71z"/>
+<path class="g" d="M9272 146l332 48-224 141z"/>
+<path class="h" d="M9380 335l224-141 164 149-96 95z"/>
+<path class="ac" d="M9380 335l292 103-310 5z"/>
+<path class="ab" d="M9768 343l160-25 88 51-73 29-271 40z"/>
+<path class="ad" d="M10016 369l160 58-233-29z"/>
+<path class="c" d="M9672 438l271-40 233 29z"/>
+</g>
+</svg>
